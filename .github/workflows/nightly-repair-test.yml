@@ -1,0 +1,202 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Tests a nightly auto-repair branch: the nightly build on gfx950 with tuning and
+# benchmarks but no final image, then requests a benchmark report for the run.
+# The auto-repair workflows call this through their nightly_repair_test safe output.
+# When the test fails, it starts the next repair attempt, up to MAX_ATTEMPTS, and
+# records each outcome on the repair issue.
+name: Nightly Repair Test
+
+on:
+  workflow_call:
+    inputs:
+      git_branch:
+        description: 'Repair branch, auto-repair/<nightly>-run-<run id>'
+        required: true
+        type: string
+      docker_build_args:
+        description: 'Dependency under test: ROCM_RELEASE_ID=<release> or XDIT_COMMIT=<sha>'
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_ORGANIZATION:
+        required: true
+      DOCKERHUB_OAT:
+        required: true
+      HF_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    name: Check repair branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The inputs come from an agent, so only the forms the auto-repair workflows produce pass.
+      - name: Validate inputs
+        env:
+          BRANCH: ${{ inputs.git_branch }}
+          BUILD_ARGS: ${{ inputs.docker_build_args }}
+        run: |
+          case "$BRANCH" in
+            auto-repair/rocm-run-*) pattern='^ROCM_RELEASE_ID=[0-9]{8}-[0-9]+$' ;;
+            auto-repair/xdit-run-*) pattern='^XDIT_COMMIT=[0-9a-f]{40}$' ;;
+            *) pattern= ;;
+          esac
+          if ! [[ "$BRANCH" =~ ^auto-repair/(rocm|xdit)-run-[0-9]+$ ]]; then
+            echo "::error::Not an auto-repair branch: $BRANCH"
+            exit 1
+          fi
+          if ! [[ "$BUILD_ARGS" =~ $pattern ]]; then
+            echo "::error::Build arguments do not match $BRANCH: $BUILD_ARGS"
+            exit 1
+          fi
+
+      # push_repair_branch runs in parallel with this workflow; github.run_id is the
+      # calling auto-repair run. From the second attempt on the branch exists already,
+      # so wait for the job rather than the branch.
+      - name: Wait for the repair push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.git_branch }}
+        run: |
+          for _ in $(seq 40); do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq 'first(.jobs[] | select(.name == "push_repair_branch") | "\(.status) \(.conclusion)")' 2>/dev/null || true)
+            case "$job" in
+              "completed success")
+                echo "push_repair_branch pushed $BRANCH."
+                exit 0 ;;
+              # A re-test after a transient failure pushes nothing.
+              "completed skipped")
+                if gh api "repos/$GITHUB_REPOSITORY/branches/${BRANCH//\//%2F}" --silent 2>/dev/null; then
+                  echo "Nothing was pushed; testing $BRANCH as it is."
+                  exit 0
+                fi
+                echo "::error::Nothing was pushed and $BRANCH does not exist."
+                exit 1 ;;
+              "completed "*)
+                echo "::error::push_repair_branch ended as ${job#completed }."
+                exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::push_repair_branch did not finish within 10 minutes."
+          exit 1
+
+  test:
+    name: Build and benchmark repair
+    needs: [prepare]
+    # build-and-benchmark's MIOpen DB branch job requests contents: write even when skipped.
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-and-benchmark.yml
+    with:
+      framework: xdit
+      git_branch: ${{ inputs.git_branch }}
+      image_tag: nightly-repair-${{ github.run_id }}
+      rebuild: true
+      run_miopen_tuning: true
+      run_benchmarks: true
+      build_final: false
+      create_miopen_db_branch: false
+      # A ROCm release changes every stage, so ROCm tests build clean; xDiT
+      # tests reuse main's cache and rebuild only from ARG XDIT_COMMIT.
+      disable_docker_cache: ${{ startsWith(inputs.docker_build_args, 'ROCM_RELEASE_ID=') }}
+      export_docker_cache: false
+      cache_scope: 'nightly-repair'
+      benchmark_flags: "--tag nightly"
+      gpu_runners: gfx950
+      docker_build_args: ${{ inputs.docker_build_args }}
+    secrets:
+      DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
+      DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+  report:
+    name: Request benchmark report
+    needs: [prepare, test]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # github.run_id is the calling auto-repair run, which contains the test jobs.
+      # The report waits for that run to complete.
+      - name: Dispatch daily-benchmark-report for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if ! gh workflow run daily-benchmark-report.lock.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f run_id="$RUN_ID"; then
+            echo "::warning::Could not request the benchmark report for run $RUN_ID."
+          fi
+
+  # A failed test starts the next attempt of the auto-repair workflow, which waits
+  # for this run to finish (its concurrency group queues runs) and gets this run's
+  # test failure as previous_run.
+  conclude:
+    name: Conclude repair attempt
+    needs: [prepare, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      issues: write
+    steps:
+      - name: Start the next attempt or conclude
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # nightly-repair-context.py refuses attempts beyond this; keep its MAX_ATTEMPTS equal.
+          MAX_ATTEMPTS: 3
+          BRANCH: ${{ inputs.git_branch }}
+          REF: ${{ github.ref_name }}
+          # The calling run's dispatch input, set by a maintainer or by this job, never by the agent.
+          ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
+          PREPARE: ${{ needs.prepare.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Not an attempt number: $ATTEMPT"
+            exit 1
+          fi
+          nightly=${BRANCH#auto-repair/}
+          nightly=${nightly%-run-*}
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          next=$((ATTEMPT + 1))
+          if [ "$PREPARE" != success ]; then
+            message="⚠️ Attempt $ATTEMPT was not tested because its push failed ([run]($run_url)). The repair stops here."
+          elif [ "$TEST" = success ]; then
+            message="✅ Attempt $ATTEMPT passed its repair test ([run]($run_url)). \`$BRANCH\` is ready for review."
+          elif [ "$TEST" != failure ]; then
+            message="⚠️ The repair test of attempt $ATTEMPT ended as $TEST ([run]($run_url)). The repair stops here."
+          elif [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            message="❌ The repair test of attempt $ATTEMPT, the last of $MAX_ATTEMPTS, failed ([run]($run_url)). The repair needs a person."
+          elif gh workflow run "nightly-$nightly-auto-repair.lock.yml" --ref "$REF" \
+            -f run_id="${BRANCH##*-run-}" -f attempt="$next" -f previous_run="$GITHUB_RUN_ID"; then
+            message="❌ The repair test of attempt $ATTEMPT failed ([run]($run_url)). Started attempt $next of $MAX_ATTEMPTS."
+          else
+            message="❌ The repair test of attempt $ATTEMPT failed ([run]($run_url)), and attempt $next could not be started."
+          fi
+          echo "$message"
+
+          # push_repair_branch ends every repair issue with this branch link.
+          issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
+            jq -r --arg needle "Branch [\`$BRANCH\`](" \
+              'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$message"
+          else
+            echo "::warning::No repair issue links $BRANCH."
+          fi
