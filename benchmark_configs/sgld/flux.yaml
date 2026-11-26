@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: A small cat
     height: 1024
@@ -28,6 +29,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: A small cat
     height: 1024
@@ -48,6 +50,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: A small cat
     height: 1024

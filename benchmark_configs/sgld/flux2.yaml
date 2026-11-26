@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -27,6 +28,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -46,6 +48,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -65,6 +68,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -86,6 +90,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -107,6 +112,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -127,6 +133,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024

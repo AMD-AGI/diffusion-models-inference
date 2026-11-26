@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     run_type: cli
     pipeline_class_name: LTX2Pipeline
     prompt: "A cinematic shot of a red fox walking through a snowy forest at dawn, the camera tracking alongside, snow crunching underfoot."
@@ -29,6 +30,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     run_type: cli
     pipeline_class_name: LTX2Pipeline
     prompt: "A cinematic shot of a red fox walking through a snowy forest at dawn, the camera tracking alongside, snow crunching underfoot."
@@ -50,6 +52,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     run_type: cli
     pipeline_class_name: LTX2Pipeline
     prompt: "A cinematic shot of a red fox walking through a snowy forest at dawn, the camera tracking alongside, snow crunching underfoot."

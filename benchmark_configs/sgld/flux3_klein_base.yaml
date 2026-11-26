@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: A cat standing on a sunlit windowsill, looking out at a quiet city street in the late afternoon.
     height: 2048
@@ -27,6 +28,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: A cat standing on a sunlit windowsill, looking out at a quiet city street in the late afternoon.
     height: 2048
@@ -46,6 +48,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     seed: 42
     prompt: A cat standing on a sunlit windowsill, looking out at a quiet city street in the late afternoon.
     height: 2048

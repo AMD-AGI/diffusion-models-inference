@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: Add a cool hat to the cat.
     negative_prompt: " "
     height: 2048
@@ -26,6 +27,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: Add a cool hat to the cat.
     negative_prompt: " "
     height: 2048
@@ -44,6 +46,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: Add a cool hat to the cat.
     negative_prompt: " "
     height: 2048

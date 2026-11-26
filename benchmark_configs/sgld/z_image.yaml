@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: A crowded beach
     height: 1088
     width: 1920
@@ -24,6 +25,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: A crowded beach
     height: 1088
     width: 1920
@@ -40,6 +42,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: A crowded beach
     height: 1088
     width: 1920

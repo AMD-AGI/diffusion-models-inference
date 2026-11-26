@@ -7,6 +7,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: A cat holding a sign that says hello world
     height: 2048
     width: 2048
@@ -24,6 +25,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: A cat holding a sign that says hello world
     height: 2048
     width: 2048
@@ -40,6 +42,7 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
+    no-save-output: true
     prompt: A cat holding a sign that says hello world
     height: 2048
     width: 2048
