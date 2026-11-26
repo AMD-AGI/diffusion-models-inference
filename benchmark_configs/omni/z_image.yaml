@@ -13,6 +13,7 @@
     width: 1920
     num_inference_steps: 50
     ulysses_degree: 8
+    ulysses_mode: advanced_uaa
     use_torch_compile: true
     guidance_scale: 4.0
     warmup_calls: 2
