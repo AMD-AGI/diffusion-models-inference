@@ -21,6 +21,8 @@
     guidance_scale: 4.0
     num_iterations: 25
     attention_backend: aiter
+    enable-breakable-cuda-graph: true
+    warmup-resolutions: 1024x1024
 
 - name: flux2.default.hopper.h200
   tags: [lucid, hopper, h200]
@@ -83,6 +85,8 @@
     guidance_scale: 4.0
     num_iterations: 25
     attention_backend: aiter
+    enable-breakable-cuda-graph: true
+    warmup-resolutions: 1024x1024
 
 - name: flux2.quantgemm.gfx950
   tags: [release, mad, lucid, instinct, gfx950]
@@ -105,6 +109,8 @@
     guidance_scale: 4.0
     num_iterations: 25
     attention_backend: aiter
+    enable-breakable-cuda-graph: true
+    warmup-resolutions: 1024x1024
 
 - name: flux2.quantgemm.hopper.h200
   tags: [lucid, hopper, h200]
