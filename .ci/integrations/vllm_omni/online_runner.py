@@ -209,6 +209,12 @@ def parse_args() -> argparse.Namespace:
         help="Number of active profiled requests; defaults to num_iterations.",
     )
     benchmark.add_argument(
+        "--profile_record_shapes",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Record operator input shapes in the PyTorch profiler trace. Costs CPU time per operator.",
+    )
+    benchmark.add_argument(
         "--profile_with_stack",
         action="store_true",
         help="Record Python call stacks in the PyTorch profiler trace.",
@@ -313,7 +319,7 @@ def build_serve_cmd(args: argparse.Namespace) -> list[str]:
             "profiler": "torch",
             "torch_profiler_dir": profile_dir,
             "torch_profiler_with_stack": args.profile_with_stack,
-            "torch_profiler_record_shapes": True,
+            "torch_profiler_record_shapes": args.profile_record_shapes,
         }
         cmd += [
             "--profiler-config",
