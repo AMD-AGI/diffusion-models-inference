@@ -20,6 +20,7 @@
     ulysses_degree: 4
     use_torch_compile: false
     use_parallel_vae: true
+    vae-sp: true
     attention_backend: aiter
 
 - name: flux3_klein_base.default.hopper
@@ -41,6 +42,7 @@
     ulysses_degree: 4
     use_torch_compile: false
     use_parallel_vae: true
+    vae-sp: true
 
 - name: flux3_klein_base.default.blackwell
   tags: [lucid, blackwell, b200, b300]
@@ -61,3 +63,4 @@
     ulysses_degree: 4
     use_torch_compile: false
     use_parallel_vae: true
+    vae-sp: true
