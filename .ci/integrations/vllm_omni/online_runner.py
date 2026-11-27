@@ -106,6 +106,17 @@ def parse_args() -> argparse.Namespace:
     server.add_argument("--use_parallel_vae", action=argparse.BooleanOptionalAction, default=False)
     server.add_argument("--use_torch_compile", action="store_true")
     server.add_argument(
+        "--diffusion_compile_granularity",
+        choices=("regional", "full"),
+        help="torch.compile scope: repeated blocks only (regional) or the whole transformer (full).",
+    )
+    server.add_argument(
+        "--diffusion_compile_dynamic",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Compile with dynamic shapes. Unset keeps the server default.",
+    )
+    server.add_argument(
         "--trust-remote-code",
         "--trust_remote_code",
         dest="trust_remote_code",
@@ -257,6 +268,10 @@ def build_serve_cmd(args: argparse.Namespace) -> list[str]:
 
     if not args.use_torch_compile:
         cmd += ["--enforce-eager"]
+    if args.diffusion_compile_granularity:
+        cmd += ["--diffusion-compile-granularity", args.diffusion_compile_granularity]
+    if args.diffusion_compile_dynamic is not None:
+        cmd += ["--diffusion-compile-dynamic" if args.diffusion_compile_dynamic else "--no-diffusion-compile-dynamic"]
     if args.use_fp4_gemms:
         transformer_quantization_config = {"method": "mxfp4"}
     elif args.use_fp8_gemms:
