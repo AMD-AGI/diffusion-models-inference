@@ -438,6 +438,7 @@ def run_cli(args, extra):
         "warmup-mode": "request",
         "warmup-steps": args.warmup_steps,
         "vae-precision": "bf16",
+        "vae-decode-precision": "bf16",
         "image-encoder-precision": "bf16",
         "output-path": args.output_directory,
     }
@@ -588,6 +589,7 @@ def run_api(args):
         pin_cpu_memory=True,
         warmup=True,
         vae_precision="bf16",
+        vae_decode_precision="bf16",
         enable_torch_compile=args.use_torch_compile,
     )
     if args.attention_backend:
