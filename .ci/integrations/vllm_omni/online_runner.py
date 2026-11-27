@@ -7,7 +7,9 @@ Online serving benchmark.
 
 Starts the vllm-omni server, waits for readiness, sends request(s).
 Writes per-iteration server generation times to timings.json, falling back to
-client wall times when server metrics are unavailable.
+client wall times when server metrics are unavailable. When the server reports
+pipeline_forward_ms (the pipeline call alone, without engine pre/post-processing),
+also writes those times to timings_pipeline.json.
 
 Endpoint is auto-detected from args:
   num_frames provided → /v1/videos/sync        (T2V or I2V)
@@ -30,6 +32,9 @@ import time
 import requests
 
 logger = logging.getLogger(__name__)
+
+# Per-request pipeline-call times in seconds, from the server's pipeline_forward_ms.
+_pipeline_times: list[float] = []
 
 
 def _parse_json_object(value: str) -> dict:
@@ -480,6 +485,11 @@ def _response_metrics(
         metrics.get("peak_memory_mb"),
     )
 
+    pipeline_ms = stage_durations.get("pipeline_forward_ms")
+    if pipeline_ms is not None:
+        _pipeline_times.append(float(pipeline_ms) / 1000.0)
+        logger.info("  Pipeline time:   %.3fs", float(pipeline_ms) / 1000.0)
+
     gen_ms = stage_durations.get("stage_0_gen_ms")
     if gen_ms is None:
         logger.warning("stage_0_gen_ms unavailable — falling back to client wall time.")
@@ -567,6 +577,7 @@ def main() -> None:
             if active_iterations <= 0:
                 raise ValueError("The number of active iterations must be positive.")
             logger.info("Running %d active iteration(s)...", active_iterations)
+            _pipeline_times.clear()
             gen_times = _run_iterations("Iteration", active_iterations, base_url, args, output_path)
         finally:
             if args.profile:
@@ -574,6 +585,9 @@ def main() -> None:
 
         with open(os.path.join(args.output_directory, "timings.json"), "w") as f:
             json.dump(gen_times, f)
+        if len(_pipeline_times) == len(gen_times):
+            with open(os.path.join(args.output_directory, "timings_pipeline.json"), "w") as f:
+                json.dump(_pipeline_times, f)
 
         logger.info("Done. %d active iteration(s) completed.", len(gen_times))
         logger.info("Server command: %s", shlex.join(build_serve_cmd(args)))
