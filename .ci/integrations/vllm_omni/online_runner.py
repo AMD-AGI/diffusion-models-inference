@@ -111,6 +111,11 @@ def parse_args() -> argparse.Namespace:
         help="torch.compile scope: repeated blocks only (regional) or the whole transformer (full).",
     )
     server.add_argument(
+        "--diffusion_use_graph",
+        action="store_true",
+        help="Replay each denoise step as a captured device graph (pipelines that support it).",
+    )
+    server.add_argument(
         "--diffusion_compile_dynamic",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -263,14 +268,13 @@ def build_serve_cmd(args: argparse.Namespace) -> list[str]:
         cmd += ["--ulysses-mode", args.ulysses_mode]
     if args.trust_remote_code:
         cmd += ["--trust-remote-code"]
+    stage_overrides: dict = {}
     if args.qwen_image_split_text_embed_in_sp:
-        cmd += [
-            "--stage-overrides",
-            json.dumps(
-                {"0": {"extras": {"qwen_image_split_text_embed_in_sp": True}}},
-                separators=(",", ":"),
-            ),
-        ]
+        stage_overrides.setdefault("extras", {})["qwen_image_split_text_embed_in_sp"] = True
+    if args.diffusion_use_graph:
+        stage_overrides["diffusion_use_graph"] = True
+    if stage_overrides:
+        cmd += ["--stage-overrides", json.dumps({"0": stage_overrides}, separators=(",", ":"))]
 
     if not args.use_torch_compile:
         cmd += ["--enforce-eager"]
