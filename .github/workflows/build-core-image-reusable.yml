@@ -175,6 +175,12 @@ jobs:
           # The export runs even under --no-cache, which makes a disabled-cache
           # run the way to replace a stale cache rather than something the cache
           # needs protecting from.
+          # The local cache gives the secret scan this build's blobs without
+          # downloading them again; mode=max also covers the exported cache.
+          LOCAL_CACHE_MODE=min
+          if [ "${EXPORT_CACHE}" = "true" ]; then
+            LOCAL_CACHE_MODE=max
+          fi
           docker buildx build \
             --builder "${BUILDX_BUILDER:?BUILDX_BUILDER is required}" \
             -f "${DOCKERFILE}" \
@@ -184,6 +190,7 @@ jobs:
             ${NO_CACHE_FLAG} \
             ${CACHE_FROM_FLAGS} \
             ${CACHE_TO_FLAG} \
+            --cache-to "type=local,dest=${RUNNER_TEMP}/scan-blobs,mode=${LOCAL_CACHE_MODE},ignore-error=true" \
             "${BUILD_ARGS[@]}" \
             --metadata-file "${RUNNER_TEMP}/core-build-metadata.json" \
             -t "${CANDIDATE_IMAGE}" \
@@ -211,8 +218,8 @@ jobs:
       
       # Resolved separately because this step also runs when the core build was
       # skipped for a prebuilt core image, which is the path that used to have
-      # no warm cache at all. It imports the same refs and exports none:
-      # the final stage it would add is not worth a second exporter. The core
+      # no warm cache at all. It imports the same refs and exports no registry
+      # cache: the final stage it would add is not worth a second exporter. The core
       # cache candidate is imported too, because the live ref is only updated
       # after the secret scan.
       - name: Resolve untuned build cache
@@ -252,6 +259,7 @@ jobs:
             -f "${DOCKERFILE}" \
             --push \
             ${CACHE_FROM_FLAGS} \
+            --cache-to "type=local,dest=${RUNNER_TEMP}/scan-blobs,mode=min,ignore-error=true" \
             "${BUILD_ARGS[@]}" \
             --metadata-file "${RUNNER_TEMP}/untuned-build-metadata.json" \
             -t "${CANDIDATE_IMAGE}" \
@@ -291,6 +299,7 @@ jobs:
           targets_file: ${{ runner.temp }}/secret-scan-targets/targets.json
           scan_id: rocm-${{ inputs.framework }}
           policy_ref: ${{ github.ref_name }}
+          local_blobs: ${{ runner.temp }}/scan-blobs
       
       - name: Cleanup
         if: always()
