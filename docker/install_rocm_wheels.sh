@@ -32,12 +32,13 @@
 # file and fails if a later pip run changed a ROCm wheel. Only
 # ROCM_WHEEL_CONSTRAINTS is necessary for this mode.
 #
-# After the install, ROCM_WHEEL_BUILD_INFO receives the build identity
-# (TheRock manifest, the source commits of torch, torchvision, torchaudio, and
-# Triton, and the HIP and Triton versions) as "key<TAB>value" lines.
-# ROCM_WHEEL_THEROCK_MANIFEST receives a copy of the full TheRock manifest.
-# The record-image-versions action copies both files. docker/README.md
-# ("ROCm and PyTorch provenance") tells how to read them.
+# After the install, write_rocm_wheel_build_info (write_rocm_wheel_build_info.py)
+# checks the installed versions and writes the build identity (TheRock
+# manifest, the source commits of torch, torchvision, torchaudio, and Triton,
+# and the HIP and Triton versions) to ROCM_WHEEL_BUILD_INFO as
+# "key<TAB>value" lines. ROCM_WHEEL_THEROCK_MANIFEST receives a copy of the
+# full TheRock manifest. The record-image-versions action copies both files.
+# docker/README.md ("ROCm and PyTorch provenance") tells how to read them.
 
 set -euo pipefail
 
@@ -167,6 +168,7 @@ ldconfig
 # ROCm builds with PyPI builds. pip constraints do not accept extras, so remove
 # them. torch pins rocm and triton, which are not in the requirement list.
 triton_version="$(python3 -c 'import importlib.metadata as m; print(m.version("triton"))')"
+readonly triton_version
 {
     printf '%s\n' "${requirements[@]/\[*\]/}"
     echo "rocm==${rocm_version}"
@@ -196,77 +198,10 @@ test -e "${rocm_link}/lib/libroctracer64.so"
 test -d "${rocm_link}/share/amd_smi/amdsmi"
 test -x "${rocm_link}/bin/MIOpenDriver"
 
-# The Python step reads all values from the environment.
-ROCM_WHEEL_TARGETS="${targets[*]}" python3 - <<'PY'
-import importlib.metadata as metadata
-import json
-import os
-import re
-import shutil
-from pathlib import Path
-
-import torch
-import torchaudio.version
-import torchvision.version
-import triton
-
-rocm_version = os.environ["ROCM_WHEEL_VERSION"]
-targets = os.environ["ROCM_WHEEL_TARGETS"].split()
-local = f"+rocm{rocm_version}"
-expected = {
-    torch: os.environ["TORCH_VERSION"] + local,
-    torchvision: os.environ["TORCHVISION_VERSION"] + local,
-    torchaudio: os.environ["TORCHAUDIO_VERSION"] + local,
-}
-for module, version in expected.items():
-    if module.__version__ != version:
-        raise SystemExit(f"{module.__name__} {module.__version__} != {version}")
-if not torch.version.hip:
-    raise SystemExit("torch is not a ROCm build")
-for target in targets:
-    for name in (f"amd-torch-device-{target}", f"rocm-sdk-device-{target}"):
-        metadata.version(name)
-
-core = metadata.distribution("rocm-sdk-core")
-manifest_path = Path(core.locate_file("_rocm_sdk_core/share/therock/therock_manifest.json"))
-manifest = json.loads(manifest_path.read_text())
-shutil.copyfile(manifest_path, os.environ["ROCM_WHEEL_THEROCK_MANIFEST"])
-# The Triton wheel has no git_version; its local version holds the short
-# commit, for example 3.9.0+git0a6e13e6.rocm10.3.0a20261108.
-triton_version = metadata.version("triton")
-triton_commit = re.search(r"\+git([0-9a-f]+)", triton_version)
-info = {
-    "rocm_wheel_index": os.environ["ROCM_WHEEL_INDEX"],
-    "rocm_wheel_version": rocm_version,
-    "rocm_gfx_targets": " ".join(targets),
-    "therock_manifest.rocm_package_version": manifest.get("rocm_package_version", ""),
-    "therock_manifest.the_rock_commit": manifest.get("the_rock_commit", ""),
-    "therock_manifest.github_run_id": manifest.get("github_run_id", ""),
-    "torch.version.git_version": torch.version.git_version,
-    "torch.version.hip": torch.version.hip,
-    "torchvision.version.git_version": torchvision.version.git_version,
-    "torchaudio.version.git_version": torchaudio.version.git_version,
-    "triton": triton_version,
-    "triton.git_version": triton_commit.group(1) if triton_commit else "",
-}
-# The ROCm components (rocm-systems, rocm-libraries, llvm-project, and others)
-# are submodules of TheRock. Value: "<commit> <repository>", and the number
-# of TheRock patches if there are patches.
-for submodule in manifest.get("submodules", []):
-    value = f"{submodule['pin_sha']} {submodule['submodule_url'].removesuffix('.git')}"
-    if submodule.get("patches"):
-        value += f" (TheRock patches: {len(submodule['patches'])})"
-    info[f"therock_manifest.submodule.{submodule['submodule_path']}"] = value
-if info["therock_manifest.rocm_package_version"] != rocm_version:
-    raise SystemExit(f"TheRock manifest version {info['therock_manifest.rocm_package_version']} != {rocm_version}")
-Path(os.environ["ROCM_WHEEL_BUILD_INFO"]).write_text(
-    "".join(f"{key}\t{value}\n" for key, value in info.items())
-)
-
-print(f"torch {torch.__version__} (git {torch.version.git_version}), "
-      f"HIP {torch.version.hip}, triton {triton.__version__}")
-print(f"torchvision {torchvision.__version__}, torchaudio {torchaudio.__version__}")
-PY
+ROCM_WHEEL_LOCAL_VERSION="${local_version}" \
+    ROCM_WHEEL_TARGETS="${targets[*]}" \
+    ROCM_WHEEL_TRITON_VERSION="${triton_version}" \
+    write_rocm_wheel_build_info
 echo "ROCm wheel build info (${build_info}):"
 cat "${build_info}"
 test -s "${therock_manifest}"

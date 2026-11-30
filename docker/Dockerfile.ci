@@ -83,8 +83,10 @@ ENV ROCM_WHEEL_CONSTRAINTS=/opt/rocm-wheel-constraints.txt \
     ROCM_WHEEL_BUILD_INFO=/opt/rocm-wheel-build-info.txt \
     ROCM_WHEEL_THEROCK_MANIFEST=/opt/rocm-wheel-therock-manifest.json
 COPY docker/install_rocm_wheels.sh /usr/local/bin/install_rocm_wheels
+COPY docker/write_rocm_wheel_build_info.py /usr/local/bin/write_rocm_wheel_build_info
 COPY docker/setup_amdsmi.sh /usr/local/bin/setup_amdsmi
 RUN chmod +x /usr/local/bin/install_rocm_wheels \
+        /usr/local/bin/write_rocm_wheel_build_info \
         /usr/local/bin/setup_amdsmi \
     && install_rocm_wheels
 # The SDK wheels ship the amd-smi Python bindings somewhere pip cannot reach;
