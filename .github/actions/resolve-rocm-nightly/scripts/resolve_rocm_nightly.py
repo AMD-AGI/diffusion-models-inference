@@ -32,7 +32,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 
 # Dockerfile ARGs that the resolver itself reads. The install script reads
@@ -41,15 +40,20 @@ REQUIRED_ARGS = ("ROCM_WHEEL_INDEX", "ROCM_WHEEL_VERSION", "ROCM_WHEEL_PYTHON_TA
 # Pinned framework releases (ARG <PROJECT>_VERSION). A newer release for the
 # build is a notice.
 FRAMEWORKS = ("torch", "torchvision", "torchaudio")
+# CPU architecture of the image.
+ARCH = "x86_64"
 ROCM_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)a(\d{8})$")
 REQUIREMENT_RE = re.compile(r"^([A-Za-z0-9._-]+)(?:\[[^\]]*\])?==(\S+)$")
 HREF_RE = re.compile(r"""href=["']([^"']+)["']""", re.IGNORECASE)
 
-Fetch = Callable[[str], str]
-
 
 def framework_pin(project: str) -> str:
     return f"{project.upper()}_VERSION"
+
+
+def is_pin(arg: str) -> bool:
+    """True for the Dockerfile ARGs that select the ROCm and PyTorch wheels."""
+    return arg.startswith(("ROCM_", "TORCH"))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,7 +110,7 @@ def rocm_version_key(version: str) -> tuple[int, ...]:
 
 def rocm_release(version: str) -> str:
     """The ROCm release of a nightly wheel version, for example 10.3.0."""
-    return version.split("a", 1)[0]
+    return ".".join(str(part) for part in rocm_version_key(version)[:3])
 
 
 def release_key(version: str) -> tuple[int, ...]:
@@ -128,16 +132,17 @@ def parse_dockerfile_args(text: str) -> dict[str, str]:
     missing = [name for name in needed if not values.get(name)]
     if missing:
         raise ValueError(f"Dockerfile has no default for: {', '.join(missing)}")
+    rocm_version_key(values["ROCM_WHEEL_VERSION"])
     return values
 
 
-def platform_matches(tag: str, arch: str) -> bool:
-    """True for "any", linux_<arch>, and the manylinux tags of arch."""
-    return tag == "any" or re.fullmatch(rf"(?:many)?linux(?:_\d+_\d+|\d+)?_{re.escape(arch)}", tag) is not None
+def platform_matches(tag: str) -> bool:
+    """True for "any", linux_<ARCH>, and the manylinux tags of ARCH."""
+    return tag == "any" or re.fullmatch(rf"(?:many)?linux(?:_\d+_\d+|\d+)?_{re.escape(ARCH)}", tag) is not None
 
 
-def parse_wheel(filename: str, python_tag: str, arch: str) -> Wheel | None:
-    """Return the wheel if it installs on python_tag and arch."""
+def parse_wheel(filename: str, python_tag: str) -> Wheel | None:
+    """Return the wheel if it installs on python_tag and ARCH."""
     parts = filename[: -len(".whl")].split("-")
     if len(parts) not in (5, 6):
         return None
@@ -147,32 +152,48 @@ def parse_wheel(filename: str, python_tag: str, arch: str) -> Wheel | None:
         return None
     if not abis & {"none", "abi3", python_tag}:
         return None
-    if not any(platform_matches(tag, arch) for tag in platforms):
+    if not any(platform_matches(tag) for tag in platforms):
         return None
     return Wheel(normalize(name), version, filename)
+
+
+def http_fetch(url: str, attempts: int = 3) -> str:
+    """Return the page at url. Return "" if the index has no such project (404)."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:
+                return response.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return ""
+            if error.code < 500 or attempt == attempts:
+                raise RuntimeError(f"Cannot read {url}: {error}") from error
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            if attempt == attempts:
+                raise RuntimeError(f"Cannot read {url}: {error}") from error
+        time.sleep(5 * attempt)
+    raise AssertionError("unreachable")
 
 
 class Index:
     """Wheel lists of the projects on a PEP 503 simple index."""
 
-    def __init__(self, url: str, fetch: Fetch, python_tag: str, arch: str):
+    def __init__(self, url: str, python_tag: str):
         self.url = url.rstrip("/")
-        self.fetch = fetch
         self.python_tag = python_tag
-        self.arch = arch
         self._projects: dict[str, list[Wheel]] = {}
 
     def wheels(self, project: str) -> list[Wheel]:
         project = normalize(project)
         if project not in self._projects:
-            page = self.fetch(f"{self.url}/{project}/")
+            page = http_fetch(f"{self.url}/{project}/")
             wheels = []
             for href in HREF_RE.findall(page):
                 path = urllib.parse.urlsplit(href).path
                 if not path.endswith(".whl"):
                     continue
                 filename = urllib.parse.unquote(path.rsplit("/", 1)[-1])
-                wheel = parse_wheel(filename, self.python_tag, self.arch)
+                wheel = parse_wheel(filename, self.python_tag)
                 if wheel and wheel.name == project:
                     wheels.append(wheel)
             self._projects[project] = wheels
@@ -194,7 +215,7 @@ class Index:
 
 
 def read_requirements(install_script: Path, pins: dict[str, str], rocm_version: str) -> list[Requirement]:
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("ROCM_", "TORCH"))}
+    env = {key: value for key, value in os.environ.items() if not is_pin(key)}
     env.update(pins)
     env["ROCM_WHEEL_VERSION"] = rocm_version
     result = subprocess.run(
@@ -220,7 +241,7 @@ class Resolution:
     index: Index
     dockerfile: Path
     pins: dict[str, str]
-    build: str
+    rocm_wheel_version: str
     checks: list[WheelCheck]
     newer_releases: dict[str, list[str]]
 
@@ -235,16 +256,16 @@ class Resolution:
             notes.append(
                 (
                     "error",
-                    f"The newest ROCm build {self.build} does not have these pinned wheels: {missing}. "
+                    f"The newest ROCm build {self.rocm_wheel_version} does not have these pinned wheels: {missing}. "
                     f"Update the pins in {self.dockerfile} to follow the newest build.",
                 )
             )
         pinned = self.pins["ROCM_WHEEL_VERSION"]
-        if rocm_release(self.build) != rocm_release(pinned):
+        if rocm_release(self.rocm_wheel_version) != rocm_release(pinned):
             notes.append(
                 (
                     "notice",
-                    f"The newest ROCm build is ROCm {rocm_release(self.build)}; {self.dockerfile} pins "
+                    f"The newest ROCm build is ROCm {rocm_release(self.rocm_wheel_version)}; {self.dockerfile} pins "
                     f"ROCM_WHEEL_VERSION={pinned} (ROCm {rocm_release(pinned)}).",
                 )
             )
@@ -253,7 +274,7 @@ class Resolution:
             notes.append(
                 (
                     "notice",
-                    f"Newer {project} releases exist for ROCm build {self.build}: {', '.join(versions)} "
+                    f"Newer {project} releases exist for ROCm build {self.rocm_wheel_version}: {', '.join(versions)} "
                     f"(pinned {pin}={self.pins[pin]}).",
                 )
             )
@@ -263,9 +284,9 @@ class Resolution:
         return {
             "rocm_wheel_index": self.index.url,
             "python_tag": self.index.python_tag,
-            "arch": self.index.arch,
-            "dockerfile_pins": {key: value for key, value in self.pins.items() if key.startswith(("ROCM_", "TORCH"))},
-            "rocm_wheel_version": self.build,
+            "arch": ARCH,
+            "dockerfile_pins": {key: value for key, value in self.pins.items() if is_pin(key)},
+            "rocm_wheel_version": self.rocm_wheel_version,
             "pins_available": not self.missing,
             "wheels": [check.as_dict() for check in self.checks],
             "newer_releases": self.newer_releases,
@@ -276,9 +297,10 @@ class Resolution:
         lines = [
             "### ROCm nightly wheel resolution",
             "",
-            f"Index: {self.index.url} ({self.index.python_tag}, {self.index.arch})",
+            f"Index: {self.index.url} ({self.index.python_tag}, {ARCH})",
             "",
-            f"Newest ROCm build: `{self.build}` (pinned in {self.dockerfile}: `{self.pins['ROCM_WHEEL_VERSION']}`)",
+            f"Newest ROCm build: `{self.rocm_wheel_version}` "
+            f"(pinned in {self.dockerfile}: `{self.pins['ROCM_WHEEL_VERSION']}`)",
             "",
             "| Requirement | Wheels |",
             "| --- | --- |",
@@ -295,38 +317,20 @@ class Resolution:
 def resolve(index: Index, pins: dict[str, str], install_script: Path, dockerfile: Path) -> Resolution:
     builds = index.rocm_builds()
     if not builds:
-        raise LookupError(f"No rocm-sdk-core {index.python_tag}/{index.arch} builds on {index.url}")
-    build = builds[0]
-    requirements = read_requirements(install_script, pins, build)
+        raise LookupError(f"No rocm-sdk-core {index.python_tag}/{ARCH} builds on {index.url}")
+    rocm_wheel_version = builds[0]
+    requirements = read_requirements(install_script, pins, rocm_wheel_version)
     # torch pins triton to an exact version that is known only from the torch
     # metadata. The index can have more than one triton wheel for a build.
-    requirements.append(Requirement("triton", suffix=f"rocm{build}"))
+    requirements.append(Requirement("triton", suffix=f"rocm{rocm_wheel_version}"))
     checks = [WheelCheck(requirement, index.find(requirement)) for requirement in requirements]
     newer_releases = {}
     for project in FRAMEWORKS:
         pinned = release_key(pins[framework_pin(project)])
-        newer = [v for v in index.releases_for_build(project, build) if release_key(v) > pinned]
+        newer = [v for v in index.releases_for_build(project, rocm_wheel_version) if release_key(v) > pinned]
         if newer:
             newer_releases[project] = newer
-    return Resolution(index, dockerfile, pins, build, checks, newer_releases)
-
-
-def http_fetch(url: str, attempts: int = 3) -> str:
-    """Return the page at url. Return "" if the index has no such project (404)."""
-    for attempt in range(1, attempts + 1):
-        try:
-            with urllib.request.urlopen(url, timeout=120) as response:
-                return response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return ""
-            if error.code < 500 or attempt == attempts:
-                raise RuntimeError(f"Cannot read {url}: {error}") from error
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-            if attempt == attempts:
-                raise RuntimeError(f"Cannot read {url}: {error}") from error
-        time.sleep(5 * attempt)
-    raise AssertionError("unreachable")
+    return Resolution(index, dockerfile, pins, rocm_wheel_version, checks, newer_releases)
 
 
 def annotate(level: str, message: str) -> None:
@@ -346,13 +350,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dockerfile", type=Path, default=Path("docker/Dockerfile.ci"))
     parser.add_argument("--install-script", type=Path, default=Path("docker/install_rocm_wheels.sh"))
     parser.add_argument("--index", help="wheel index URL (default: ROCM_WHEEL_INDEX in the Dockerfile)")
-    parser.add_argument("--arch", default="x86_64", help="CPU architecture of the image")
     parser.add_argument("--provenance", type=Path, help="write the provenance JSON to this file")
     args = parser.parse_args(argv)
 
     try:
         pins = parse_dockerfile_args(args.dockerfile.read_text())
-        index = Index(args.index or pins["ROCM_WHEEL_INDEX"], http_fetch, pins["ROCM_WHEEL_PYTHON_TAG"], args.arch)
+        index = Index(args.index or pins["ROCM_WHEEL_INDEX"], pins["ROCM_WHEEL_PYTHON_TAG"])
         resolution = resolve(index, pins, args.install_script, args.dockerfile)
     except subprocess.CalledProcessError as error:
         annotate("error", f"{args.install_script} --print-requirements failed: {error.stderr.strip()}")
@@ -371,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         args.provenance.write_text(json.dumps(resolution.provenance(), indent=2) + "\n")
     if resolution.missing:
         return 1
-    append_file("GITHUB_OUTPUT", f"rocm_wheel_version={resolution.build}\n")
+    append_file("GITHUB_OUTPUT", f"rocm_wheel_version={resolution.rocm_wheel_version}\n")
     return 0
 
 
