@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rocm_wheel_version: ${{ steps.resolve.outputs.rocm_wheel_version }}
-      build: ${{ steps.existing.outputs.build }}
+      should_build: ${{ steps.existing.outputs.should_build }}
     env:
       STAGING_IMAGE: ${{ vars.STAGING_IMAGE || 'amdsiloai/pytorch-xdit-staging' }}
     steps:
@@ -64,12 +64,12 @@ jobs:
         run: |
           if [[ "${FORCE_BUILD}" == "true" ]]; then
             echo "Force build requested"
-            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
           elif docker manifest inspect "${IMAGE}" > /dev/null 2>&1; then
             echo "::notice::${IMAGE} exists. The ROCm build did not change, so the build is skipped."
-            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
           else
-            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Write workflow summary
@@ -81,14 +81,14 @@ jobs:
               "ROCm wheels": {
                 "rocm_wheel_version": "${{ steps.resolve.outputs.rocm_wheel_version }}",
                 "image_tag": "nightly-${{ steps.resolve.outputs.rocm_wheel_version }}",
-                "build": "${{ steps.existing.outputs.build }}"
+                "should_build": "${{ steps.existing.outputs.should_build }}"
               }
             }
 
   build-and-benchmark:
     name: Build and benchmark latest ROCm nightly
     needs: [resolve-rocm]
-    if: ${{ needs.resolve-rocm.outputs.build == 'true' }}
+    if: ${{ needs.resolve-rocm.outputs.should_build == 'true' }}
     uses: ./.github/workflows/build-and-benchmark.yml
     with:
       git_branch: ${{ github.ref_name }}
