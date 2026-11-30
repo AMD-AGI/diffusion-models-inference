@@ -15,8 +15,7 @@
     num_inference_steps: 50
     guidance_scale: 4.0
     num_iterations: 25
-    ulysses_degree: 4
-    use_cfg_parallel: true
+    ulysses_degree: 8
     use_torch_compile: true
     attention_backend: aiter
     memory_efficient_replicated_load: true
@@ -36,8 +35,7 @@
     num_inference_steps: 50
     guidance_scale: 4.0
     num_iterations: 25
-    ulysses_degree: 4
-    use_cfg_parallel: true
+    ulysses_degree: 8
     use_torch_compile: true
     attention_backend: cudnn
     memory_efficient_replicated_load: true
@@ -57,8 +55,7 @@
     num_inference_steps: 50
     guidance_scale: 4.0
     num_iterations: 25
-    ulysses_degree: 4
-    use_cfg_parallel: true
+    ulysses_degree: 8
     use_torch_compile: true
     attention_backend: cudnn
     memory_efficient_replicated_load: true
