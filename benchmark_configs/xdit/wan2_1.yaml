@@ -39,6 +39,7 @@
     num_inference_steps: 40
     use_torch_compile: true
     attention_backend: aiter_bf16
+    memory_efficient_replicated_load: true
 
 - name: wan2_1.default.hopper
   tags: [lucid, hopper, h100, h200]

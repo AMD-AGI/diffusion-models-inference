@@ -13,6 +13,7 @@
     use_cfg_parallel: true
     use_torch_compile: true
     attention_backend: aiter
+    memory_efficient_replicated_load: true
 
 - name: stablediffusion_3_5.default.hopper
   tags: [hopper, h100, h200]
@@ -26,6 +27,7 @@
     use_cfg_parallel: true
     use_torch_compile: true
     attention_backend: cudnn
+    memory_efficient_replicated_load: true
 
 - name: stablediffusion_3_5.default.blackwell
   tags: [blackwell, b200, b300]
@@ -39,6 +41,7 @@
     use_cfg_parallel: true
     use_torch_compile: true
     attention_backend: cudnn
+    memory_efficient_replicated_load: true
 
 - name: stablediffusion_3_5.4gpu.rdna4
   tags: [rdna4, gfx1201]

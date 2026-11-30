@@ -190,7 +190,7 @@ diff --git a/xfuser/core/utils/runner_utils.py b/xfuser/core/utils/runner_utils.
 index 89caba4..a083601 100644
 --- a/xfuser/core/utils/runner_utils.py
 +++ b/xfuser/core/utils/runner_utils.py
-@@ -94,11 +94,12 @@ def resize_and_crop_image(image: Image, target_height: int, target_width: int, m
+@@ -94,12 +94,13 @@ def resize_and_crop_image(image: Image, target_height: int, target_width: int, m
  def _get_fp8_kernel_preference():
      """Select FP8 kernel preference based on GPU architecture.
  
@@ -201,6 +201,7 @@ index 89caba4..a083601 100644
 +    TORCH (_scaled_mm) from Hopper (capability 9.0, sm_90) up.
      """
      from torchao.quantization.quantize_.common import KernelPreference
+ 
 -    if torch.cuda.is_available() and _is_cuda() and torch.cuda.get_device_capability()[0] >= 10:
 +    if torch.cuda.is_available() and _is_cuda() and torch.cuda.get_device_capability()[0] >= 9:
          return KernelPreference.TORCH
@@ -217,7 +218,7 @@ index 89caba4..a083601 100644
 +       for the param-management ops FSDP2 calls during _init_sharded_param.
  
      2. Forward-time subclass loss:
-        FSDP2 all-gather reconstructs sharded params as plain torch.Tensors, 
+        FSDP2 all-gather reconstructs sharded params as plain torch.Tensors,
 @@ -193,6 +195,28 @@ def _patch_torchao_float8_fsdp2() -> list[str]:
      table[split_op] = _split
      patched.append("aten.split.Tensor")
@@ -326,20 +327,22 @@ index 89caba4..a083601 100644
  
          if fp8_layers or fp8_suffix_layers:
              from torchao.quantization.granularity import PerTensor
-@@ -844,7 +917,7 @@ def quantize_linear_layers_to_nvfp4(
+@@ -844,9 +917,9 @@ def quantize_linear_layers_to_nvfp4(
                      return False
                  return _layer_uses_fp8_override(fqn, fp8_layers, fp8_suffix_layers)
  
 -            quantize_(module, config=fp8_config, filter_fn=fp8_filter_fn, device=device)
 +            quantize_(module, config=fp8_config, filter_fn=fp8_filter_fn)
  
-     log(f"  [NVFP4] Summary: {quantized_count} layers quantized to NVFP4, "
-         f"{skipped_fp8_count} overridden to FP8, {skipped_small_count} skipped (too small)")
+     log(
+         f"  [NVFP4] Summary: {quantized_count} layers quantized to NVFP4, "
+         f"{skipped_fp8_count} overridden to FP8, {skipped_small_count} skipped (too small)"
+     )
 diff --git a/xfuser/model_executor/models/runner_models/flux.py b/xfuser/model_executor/models/runner_models/flux.py
 index 1c8037c..dcdaec3 100644
 --- a/xfuser/model_executor/models/runner_models/flux.py
 +++ b/xfuser/model_executor/models/runner_models/flux.py
-@@ -379,7 +379,7 @@ class xFuserFlux2Model(xFuserModel):
+@@ -399,7 +399,7 @@ class xFuserFlux2Model(xFuserModel):
          # cause pathological re-captures on RDNA4.
          if self.config.cache_method or PACKAGES_CHECKER._on_rdna4():
              return "default"

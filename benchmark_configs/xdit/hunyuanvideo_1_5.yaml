@@ -20,6 +20,7 @@
     use_torch_compile: true
     attention_backend: aiter
     use_parallel_vae: true
+    memory_efficient_replicated_load: true
 
 - name: hunyuanvideo_1_5.default.gfx950
   tags: [release, mad, lucid, instinct, gfx950, nightly]
@@ -40,6 +41,7 @@
     use_torch_compile: true
     attention_backend: aiter_bf16
     use_parallel_vae: true
+    memory_efficient_replicated_load: true
 
 - name: hunyuanvideo_1_5.default.hopper
   tags: [lucid, hopper, h100, h200]
@@ -60,6 +62,7 @@
     use_torch_compile: true
     attention_backend: flash_3
     use_parallel_vae: true
+    memory_efficient_replicated_load: true
 
 - name: hunyuanvideo_1_5.default.blackwell
   tags: [lucid, blackwell, b200, b300]
@@ -80,3 +83,4 @@
     use_torch_compile: true
     attention_backend: cudnn
     use_parallel_vae: true
+    memory_efficient_replicated_load: true

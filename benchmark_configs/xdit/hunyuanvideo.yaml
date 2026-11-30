@@ -43,6 +43,7 @@
     guidance_scale: 6.0
     use_torch_compile: true
     attention_backend: aiter_bf16
+    memory_efficient_replicated_load: true
 
 - name: hunyuanvideo.default.hopper.h200
   tags: [lucid, hopper, h200]
