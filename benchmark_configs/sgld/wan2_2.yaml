@@ -43,8 +43,7 @@
     warmup_steps: 40
     input_images: /app/data/wan_input.jpg
     use_torch_compile: false
-    attention_backend: aiter_quant
-    attention_backend_config: format=bf16
+    attention_backend: aiter
 
 - name: wan2_2.i2v.hopper.h200
   tags: [lucid, hopper, h200]
@@ -132,7 +131,7 @@
     guidance_scale: 5.0
     attention_backend: aiter_quant
     attention_backend_config: format=mxfp6
-    component_attention_backend_configs.transformer.cross: format=bf16
+    component_attention_backends: transformer.cross=aiter
     quality: high
     component_quantizations.transformer: mxfp4
     component_quantizations.transformer_2: mxfp6
