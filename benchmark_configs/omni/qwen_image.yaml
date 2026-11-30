@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 - name: qwen_image.default
-  tags: [release, lucid, mad, instinct, gfx942, gfx950]
+  tags: [release, mad, instinct, gfx942, gfx950]
   model: Qwen/Qwen-Image-2512
   runner: python
   entrypoint: /app/.ci/online_runner.py
@@ -21,7 +21,7 @@
     attention_backend: FLASH_ATTN
 
 - name: qwen_image.default.hopper
-  tags: [lucid, hopper, h200]
+  tags: [hopper, h200]
   model: Qwen/Qwen-Image-2512
   runner: python
   entrypoint: /app/.ci/online_runner.py
@@ -40,7 +40,7 @@
     attention_backend: CUDNN_ATTN
 
 - name: qwen_image.default.blackwell
-  tags: [lucid, blackwell, b200, b300]
+  tags: [blackwell, b200, b300]
   model: Qwen/Qwen-Image-2512
   runner: python
   entrypoint: /app/.ci/online_runner.py
