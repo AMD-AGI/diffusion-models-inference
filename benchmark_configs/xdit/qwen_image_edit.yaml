@@ -19,6 +19,7 @@
     use_torch_compile: true
     attention_backend: aiter
     memory_efficient_replicated_load: true
+    use_parallel_vae: true
 
 - name: qwen_image_edit.default.hopper
   tags: [lucid, hopper, h100, h200]
@@ -38,6 +39,7 @@
     use_torch_compile: true
     attention_backend: cudnn
     memory_efficient_replicated_load: true
+    use_parallel_vae: true
 
 - name: qwen_image_edit.default.blackwell
   tags: [lucid, blackwell, b200, b300]
@@ -57,6 +59,7 @@
     use_torch_compile: true
     attention_backend: cudnn
     memory_efficient_replicated_load: true
+    use_parallel_vae: true
 
 - name: qwen_image_edit.4gpu.rdna4
   tags: [rdna4, gfx1201]
