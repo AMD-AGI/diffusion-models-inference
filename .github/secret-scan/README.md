@@ -20,6 +20,12 @@ vulnerabilities and misconfigurations are reported only.
    secrets and misconfigurations, limited to HIGH and CRITICAL severity and
    OS/library packages; unfixed vulnerabilities are ignored. Cache targets
    receive the all-blob secret scan only.
+
+   The ROCm framework builds also write a local `type=local` BuildKit cache
+   that the scan reads blobs from instead of downloading them. A local blob is
+   used only if its SHA-256 matches the expected digest; anything missing or
+   mismatched is downloaded as usual. An image whose blobs are all local is
+   given to `trivy image` as an OCI layout instead of a registry reference.
 3. Only if no secret is found are the scanned digests copied to their real
    tags (staging/core images, live cache refs). Downstream jobs depend on the
    build job, so nothing consumes an unscanned artifact.
