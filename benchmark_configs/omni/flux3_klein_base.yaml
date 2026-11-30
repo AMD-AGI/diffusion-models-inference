@@ -20,3 +20,4 @@
     use_parallel_vae: true
     use_torch_compile: true
     attention_backend: FLASH_ATTN
+    diffusion_use_graph: true
