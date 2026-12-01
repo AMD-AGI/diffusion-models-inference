@@ -16,6 +16,12 @@ engine: copilot
 runs-on: [self-hosted, awf]
 runner:
   topology: arc-dind
+# Compiled with gh-aw v1.2.1: v1.2.2+ breaks arc-dind (github/gh-aw#76973). Keep the
+# AWF release the runner's authz policy was validated against; v1.2.1 defaults to 0.29.7.
+sandbox:
+  agent:
+    id: awf
+    version: "0.29.11"
 timeout-minutes: 20
 tools:
   bash: ["cat"]
