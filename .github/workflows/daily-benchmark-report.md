@@ -12,6 +12,10 @@ permissions:
   copilot-requests: write
 
 engine: copilot
+# A self-hosted runner in the infrastructure's AWF mode (rootless DinD).
+runs-on: [self-hosted, awf]
+runner:
+  topology: arc-dind
 timeout-minutes: 20
 tools:
   bash: ["cat"]
