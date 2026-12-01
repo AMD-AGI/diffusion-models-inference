@@ -197,7 +197,12 @@ improvements or regressions.
 The workflow requires organization-billed Copilot CLI access and GitHub Actions
 permissions to read run logs. Start it with `workflow_dispatch`. After changing
 the workflow's frontmatter, regenerate its lock file with
-`gh aw compile daily-benchmark-report`; commit both files. Run the report's
+`gh aw compile daily-benchmark-report`; commit both files. Both agentic
+workflows run on the self-hosted `awf` runner with `runner.topology: arc-dind`.
+Compile them with gh-aw v1.2.1
+(`gh extension install github/gh-aw --pin v1.2.1 --force`), because the
+arc-dind Copilot staging step in v1.2.2 and later fails (github/gh-aw#76973).
+Run the report's
 focused tests with `python3 -m unittest discover -s .github/scripts/tests -p
 'test_daily_benchmark_report.py'`.
 
@@ -219,12 +224,14 @@ use their own image tag and cache scope, and post their result to the PR, or
 the fallback issue, and to the `nightly-failure` issue. Each issue gets one
 attempt; delete the branch to retry.
 
-The agent runs on the self-hosted `gfx950` runner label with AWF still enabled.
+The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
+which is a runner in the infrastructure's AWF mode.
 Its network allowlist includes GitHub, the default infrastructure domains, and HTTPS access
 to `nightly.repo.amd.com`. It can inspect upstream sources and compare nightly
-package indexes, archive contents and headers without installing ROCm. Runner
-GPU access is not assumed inside AWF; GPU validation remains in the dispatched
-repair test with the existing Brr integration.
+package indexes, archive contents and headers without installing ROCm. For
+short GPU checks it has `gpu-run`, `gpu-wait`, `gpu-cancel` and `gpu-status`
+tools. They queue a command in a container through [brr](brr/), one job at a
+time. Full validation remains in the dispatched repair test.
 
 Before declining a repair, the agent must investigate the first diagnostic and
 publish concrete evidence, hypotheses and next steps. When there is no source
@@ -232,7 +239,7 @@ issue, it opens an `auto-repair` diagnosis issue instead of silently recording a
 no-op. Blocked investigations are reported as incomplete. An evidence-backed
 repair does not require local reproduction before its test is dispatched.
 After editing the workflow, regenerate its lock file with
-`gh aw compile nightly-auto-repair` and commit both files.
+`gh aw compile nightly-auto-repair` using gh-aw v1.2.1, and commit both files.
 
 Each run is capped at 1000 AI credits, and the workflow at 3000 per day. It only
 works once `nightly-rocm.yml` with its repair inputs is on the default branch,
