@@ -26,11 +26,13 @@ runs-on: [self-hosted, awf]
 runner:
   topology: arc-dind
 # Compiled with gh-aw v1.2.1: v1.2.2+ breaks arc-dind (github/gh-aw#76973). Keep the
-# AWF release the runner's authz policy was validated against; v1.2.1 defaults to 0.29.7.
+# AWF release the runner's authz policy was validated against; v1.2.1 defaults to 0.29.7
+# and has no reviewed pin for 0.29.11. The SHA256 of its checksums.txt is the v1.2.2 pin.
 sandbox:
   agent:
     id: awf
     version: "0.29.11"
+    checksums-sha256: "d520f7716e3ee942490e1823b0f6c73b5933172961115bf702d22850d8a6f527"
 network:
   allowed:
     - defaults
