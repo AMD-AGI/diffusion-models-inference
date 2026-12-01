@@ -7,7 +7,6 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
-    no-save-output: true
     seed: 42
     prompt: A cat flying through the universe on a broom, playing rap music from his boombox
     num_inference_steps: 50
@@ -29,7 +28,6 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
-    no-save-output: true
     seed: 42
     prompt: A cat flying through the universe on a broom, playing rap music from his boombox
     num_inference_steps: 50
@@ -50,7 +48,6 @@
   runner: python
   entrypoint: /app/.ci/runner.py
   args:
-    no-save-output: true
     seed: 42
     prompt: A cat flying through the universe on a broom, playing rap music from his boombox
     num_inference_steps: 50
