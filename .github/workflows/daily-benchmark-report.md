@@ -24,11 +24,17 @@ sandbox:
     id: awf
     version: "0.29.11"
     checksums-sha256: "d520f7716e3ee942490e1823b0f6c73b5933172961115bf702d22850d8a6f527"
+    # Extra CA for the API proxy, from the runner's AWF_API_PROXY_CA_CERT (empty when
+    # unset): AMD's network routes the Copilot API through a TLS-intercepting proxy.
+    ca-cert: /opt/awf-api-proxy-ca.crt
 timeout-minutes: 20
 tools:
   bash: ["cat"]
   edit:
 safe-outputs:
+  # Detection runs on a GitHub-hosted runner, which has no CA file and needs none.
+  threat-detection:
+    ca-cert: false
   create-issue:
     title-prefix: "[nightly] "
     labels: [nightly-failure]
