@@ -51,6 +51,10 @@ safe-outputs:
     create-issue: false
 
 pre-agent-steps:
+  # The self-hosted runner keeps $RUNNER_TEMP between jobs, and an earlier job can
+  # leave gh-aw group-writable, which the MCP gateway's config writer refuses.
+  - name: Restrict gh-aw temp directory permissions
+    run: chmod go-w "${RUNNER_TEMP}/gh-aw"
   # Runner check: brr answers, reports GPUs and grants one shared GPU to a command
   # that does no GPU work. It does not hold up the triage; a failure shows on this step.
   - name: Check brr and GPUs
