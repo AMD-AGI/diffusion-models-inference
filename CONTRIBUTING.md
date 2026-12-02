@@ -195,7 +195,11 @@ benchmark results. Latency changes of 5% or more are highlighted as
 improvements or regressions.
 
 The workflow requires organization-billed Copilot CLI access and GitHub Actions
-permissions to read run logs. Start it with `workflow_dispatch`. After changing
+permissions to read run logs. Start it with `workflow_dispatch`. Before
+collecting runs, it checks the runner's brr with
+[brr-check.sh](.github/scripts/brr-check.sh): the daemon answers, reports GPUs,
+and grants one shared GPU to a command that does no GPU work. A failed check
+shows on that step and in the summary without stopping the triage. After changing
 the workflow's frontmatter, regenerate its lock file with
 `gh aw compile daily-benchmark-report`; commit both files. Both agentic
 workflows run on the self-hosted `awf` runner with `runner.topology: arc-dind`.
