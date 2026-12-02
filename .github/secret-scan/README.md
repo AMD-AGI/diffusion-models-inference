@@ -26,6 +26,10 @@ vulnerabilities and misconfigurations are reported only.
    used only if its SHA-256 matches the expected digest; anything missing or
    mismatched is downloaded as usual. An image whose blobs are all local is
    given to `trivy image` as an OCI layout instead of a registry reference.
+   The cache uses `mode=max` when the build exports a registry cache, so its
+   builder-stage blobs are local too. With less than 200 GB free it falls back
+   to `mode=min`, and below 100 GB it is skipped and every blob is
+   downloaded. The cache is deleted after the scan, even if the job fails.
 3. Only if no secret is found are the scanned digests copied to their real
    tags (staging/core images, live cache refs). Downstream jobs depend on the
    build job, so nothing consumes an unscanned artifact.
