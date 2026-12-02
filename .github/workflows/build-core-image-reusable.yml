@@ -77,6 +77,26 @@ jobs:
         with:
           ref: ${{ inputs.git_ref }}
 
+      # The builds also export their blobs locally so the secret scan need not
+      # download them again. mode=max (matching the registry cache) can take
+      # tens of GB, so a fuller disk gets mode=min or no export; the scan
+      # downloads whatever is missing.
+      - name: Choose local scan blob mode
+        env:
+          EXPORT_CACHE: ${{ inputs.export_docker_cache }}
+        run: |
+          free_gb=$(df --output=avail -BG "${RUNNER_TEMP}" | tail -n 1 | tr -dc '0-9')
+          if [ "${free_gb}" -ge 200 ] && [ "${EXPORT_CACHE}" = "true" ]; then
+            mode=max
+          elif [ "${free_gb}" -ge 100 ]; then
+            mode=min
+          else
+            mode=off
+          fi
+          echo "Local scan blobs: mode=${mode} (${free_gb} GB free)"
+          echo "SCAN_BLOBS_DIR=${RUNNER_TEMP}/scan-blobs" >> "$GITHUB_ENV"
+          echo "SCAN_BLOBS_MODE=${mode}" >> "$GITHUB_ENV"
+
       - name: Resolve framework
         id: framework
         uses: ./.github/actions/resolve-framework
@@ -175,6 +195,10 @@ jobs:
           # The export runs even under --no-cache, which makes a disabled-cache
           # run the way to replace a stale cache rather than something the cache
           # needs protecting from.
+          LOCAL_CACHE_ARGS=()
+          if [ "${SCAN_BLOBS_MODE}" != "off" ]; then
+            LOCAL_CACHE_ARGS=(--cache-to "type=local,dest=${SCAN_BLOBS_DIR},mode=${SCAN_BLOBS_MODE},ignore-error=true")
+          fi
           docker buildx build \
             --builder "${BUILDX_BUILDER:?BUILDX_BUILDER is required}" \
             -f "${DOCKERFILE}" \
@@ -184,6 +208,7 @@ jobs:
             ${NO_CACHE_FLAG} \
             ${CACHE_FROM_FLAGS} \
             ${CACHE_TO_FLAG} \
+            "${LOCAL_CACHE_ARGS[@]}" \
             "${BUILD_ARGS[@]}" \
             --metadata-file "${RUNNER_TEMP}/core-build-metadata.json" \
             -t "${CANDIDATE_IMAGE}" \
@@ -211,8 +236,8 @@ jobs:
       
       # Resolved separately because this step also runs when the core build was
       # skipped for a prebuilt core image, which is the path that used to have
-      # no warm cache at all. It imports the same refs and exports none:
-      # the final stage it would add is not worth a second exporter. The core
+      # no warm cache at all. It imports the same refs and exports no registry
+      # cache: the final stage it would add is not worth a second exporter. The core
       # cache candidate is imported too, because the live ref is only updated
       # after the secret scan.
       - name: Resolve untuned build cache
@@ -247,11 +272,17 @@ jobs:
             BUILD_ARGS+=(--build-arg "${build_arg}")
           done <<< "${DOCKER_BUILD_ARGS}"
 
+          # The untuned stage adds little to the core image, so mode=min suffices.
+          LOCAL_CACHE_ARGS=()
+          if [ "${SCAN_BLOBS_MODE}" != "off" ]; then
+            LOCAL_CACHE_ARGS=(--cache-to "type=local,dest=${SCAN_BLOBS_DIR},mode=min,ignore-error=true")
+          fi
           docker buildx build \
             --builder "${BUILDX_BUILDER:?BUILDX_BUILDER is required}" \
             -f "${DOCKERFILE}" \
             --push \
             ${CACHE_FROM_FLAGS} \
+            "${LOCAL_CACHE_ARGS[@]}" \
             "${BUILD_ARGS[@]}" \
             --metadata-file "${RUNNER_TEMP}/untuned-build-metadata.json" \
             -t "${CANDIDATE_IMAGE}" \
@@ -291,6 +322,16 @@ jobs:
           targets_file: ${{ runner.temp }}/secret-scan-targets/targets.json
           scan_id: rocm-${{ inputs.framework }}
           policy_ref: ${{ github.ref_name }}
+          local_blobs: ${{ env.SCAN_BLOBS_MODE != 'off' && env.SCAN_BLOBS_DIR || '' }}
+
+      # The export can be tens of GB; free it as soon as the scan is done,
+      # whether or not the job succeeded.
+      - name: Remove local scan blobs
+        if: always()
+        run: |
+          if [ -n "${SCAN_BLOBS_DIR:-}" ]; then
+            rm -rf "${SCAN_BLOBS_DIR}"
+          fi
       
       - name: Cleanup
         if: always()

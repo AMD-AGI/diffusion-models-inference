@@ -45,6 +45,13 @@ inputs:
     description: 'Token with contents: read, used to fetch the policy'
     required: false
     default: ${{ github.token }}
+  local_blobs:
+    description: >-
+      Optional local BuildKit export (OCI layout or type=local cache) of the
+      scanned builds. Its blobs are used instead of registry downloads once
+      their digests are verified.
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -121,6 +128,7 @@ runs:
         POLICY_FILE: ${{ steps.policy.outputs.file }}
         POLICY_SOURCE: ${{ steps.policy.outputs.source }}
         REPORT_DIR: ${{ runner.temp }}/trivy-reports
+        LOCAL_BLOBS: ${{ inputs.local_blobs }}
       run: |
         python3 "${GITHUB_ACTION_PATH}/scripts/secret_scan.py" scan \
           --targets-file "${TARGETS_FILE}" \
@@ -128,7 +136,8 @@ runs:
           --policy-source "${POLICY_SOURCE}" \
           --expected-trivy-version "${EXPECTED_TRIVY_VERSION}" \
           --report-dir "${REPORT_DIR}" \
-          --work-dir "${RUNNER_TEMP}"
+          --work-dir "${RUNNER_TEMP}" \
+          --local-blobs "${LOCAL_BLOBS}"
 
     - name: Upload Trivy reports
       if: always()
