@@ -55,8 +55,9 @@ pre-agent-steps:
   # leave gh-aw group-writable, which the MCP gateway's config writer refuses.
   - name: Restrict gh-aw temp directory permissions
     run: chmod go-w "${RUNNER_TEMP}/gh-aw"
-  # Runner check: brr answers, reports GPUs and grants one shared GPU to a command
-  # that does no GPU work. It does not hold up the triage; a failure shows on this step.
+  # Runner check: a container opens the GPU device nodes, and brr answers, reports
+  # GPUs and grants one shared GPU to a command; neither does GPU work. It does not
+  # hold up the triage; a failure shows on this step.
   - name: Check brr and GPUs
     continue-on-error: true
     run: bash .github/scripts/brr-check.sh

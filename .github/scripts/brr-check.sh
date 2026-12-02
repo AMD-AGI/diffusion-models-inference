@@ -2,23 +2,29 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Checks that this runner can use brr, without doing GPU work: the client
-# reaches its daemon, the daemon reports GPUs, and brr grants one shared GPU to
-# a command that only prints the device variables brr set for it. Writes the
-# results to the step summary, and fails when brr does not work. GPUs that stay
-# busy for the whole wait are reported but do not fail the check, since brr
-# queueing the request already shows it works.
+# Checks that this runner can use its GPUs and brr, without doing GPU work: a
+# throwaway container gets /dev/kfd and /dev/dri the way GPU jobs get them and
+# opens each node, the brr client reaches its daemon, the daemon reports GPUs,
+# and brr grants one shared GPU to a command that only prints the device
+# variables brr set for it. Writes the results to the step summary, and fails
+# when a check fails. GPUs that stay busy for the whole wait are reported but do
+# not fail the check, since brr queueing the request already shows it works.
 #
 # Env vars:
 #   BRR_CLIENT          Client path; defaults to /opt/brr/brr, where runners
 #                       with brr mount it.
 #   BRR_CHECK_MAX_WAIT  How long to queue for the GPU, in brr's --max-wait
 #                       syntax; defaults to 2m.
+#   BRR_CHECK_IMAGE     Image for the device check, pulled when Docker does not
+#                       have it; defaults to a pinned busybox.
+#   GPU_GROUP_IDS       Comma-separated groups the device check's container
+#                       gets, as GPU jobs do; the AWF runner sets it.
 
 set -euo pipefail
 
 client=${BRR_CLIENT:-/opt/brr/brr}
 max_wait=${BRR_CHECK_MAX_WAIT:-2m}
+device_image=${BRR_CHECK_IMAGE:-busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec}
 rows=()
 failed=0
 
@@ -43,6 +49,71 @@ write_summary() {
 }
 trap write_summary EXIT
 
+# Runs in the device check's container. `<>` opens a node read-write, as ROCm
+# does, and closes it at once; it would also create a missing file, hence -c.
+# shellcheck disable=SC2016 # expanded by the container's shell
+device_probe='
+ls -ln /dev/kfd /dev/dri
+total=0
+bad=0
+first=
+for f in /dev/kfd /dev/dri/renderD*; do
+  total=$((total + 1))
+  if [ ! -c "$f" ]; then
+    err="$f: missing or not a device node"
+  elif err=$({ true <>"$f"; } 2>&1); then
+    continue
+  else
+    err="$f: ${err##*: }"
+  fi
+  echo "$err"
+  bad=$((bad + 1))
+  first=${first:-$err}
+done
+who="as uid $(id -u) with groups $(id -G)"
+if [ "$bad" != 0 ]; then
+  echo "could not open $bad of $total device node(s) $who; first: $first"
+  exit 1
+fi
+echo "opened /dev/kfd and $((total - 1)) render node(s) read-write $who"
+'
+
+# Mirrors gpu-run in nightly-auto-repair.md, without a GPU from brr: opening the
+# nodes starts no GPU work.
+check_devices() {
+  local out rc=0 gid gids note=
+  local args=(--rm --network none --device /dev/kfd --device /dev/dri)
+  if ! command -v docker >/dev/null; then
+    result "Devices" "❌" "\`docker\` not found"
+    return
+  fi
+  if ! docker image inspect "$device_image" >/dev/null 2>&1; then
+    out=$(timeout 2m docker pull -q "$device_image" 2>&1) || rc=$?
+    if [ "$rc" != 0 ]; then
+      printf '%s\n' "$out"
+      result "Devices" "❌" "could not pull \`$device_image\` (exit $rc): ${out##*$'\n'}"
+      return
+    fi
+  fi
+  IFS=, read -ra gids <<<"${GPU_GROUP_IDS:-}"
+  for gid in "${gids[@]}"; do
+    args+=(--group-add "$gid")
+  done
+  if [ "${#gids[@]}" -eq 0 ]; then
+    note="; \`GPU_GROUP_IDS\` is empty, so the container got no GPU groups"
+  fi
+  echo "::group::GPU devices"
+  out=$(timeout 2m docker run "${args[@]}" "$device_image" sh -c "$device_probe" 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  echo "::endgroup::"
+  case $rc in
+    0) result "Devices" "✅" "${out##*$'\n'}" ;;
+    1) result "Devices" "❌" "${out##*$'\n'}$note" ;;
+    *) result "Devices" "❌" "\`docker run\` exited $rc: ${out##*$'\n'}$note" ;;
+  esac
+}
+check_devices
+
 if [ ! -f "$client" ]; then
   result "Client" "❌" "\`$client\` not found: brr is not installed on the host, or the runner was started without it"
   exit 1
@@ -62,7 +133,7 @@ case $rc in
   11) result "Daemon" "❌" "unreachable (exit 11); see \`brr doctor\` in the log" ;;
   *) result "Daemon" "❌" "\`brr doctor\` exited $rc; see the log" ;;
 esac
-if [ "$failed" = 1 ]; then exit 1; fi
+if [ "$rc" != 0 ]; then exit 1; fi
 
 echo "::group::brr status"
 brr status --full || true
