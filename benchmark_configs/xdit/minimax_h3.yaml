@@ -17,8 +17,12 @@
     use_parallel_vae: true
     text_encoder_tp_degree: 8
     use_torch_compile: true
-    attention_backend: aiter
+    attention_backend: aiter_bf16
+    mha_v4_kv_splits: auto
     memory_efficient_replicated_load: true
+    ulysses_a2a: sdma
+    ulysses_sdma_head_groups: 2
+    ulysses_sdma_overlap_qkv: true
 
 - name: minimax_h3.default.hopper
   tags: [lucid, hopper, h200]

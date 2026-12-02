@@ -19,6 +19,9 @@
     use_torch_compile: true
     attention_backend: aiter
     memory_efficient_replicated_load: true
+    ulysses_a2a: sdma
+    ulysses_sdma_head_groups: 2
+    ulysses_sdma_overlap_qkv: true
 
 - name: wan2_2.default.gfx950
   tags: [release, mad, lucid, instinct, gfx950, nightly]
@@ -38,6 +41,9 @@
     use_torch_compile: true
     attention_backend: aiter_bf16
     memory_efficient_replicated_load: true
+    ulysses_a2a: sdma
+    ulysses_sdma_head_groups: 2
+    ulysses_sdma_overlap_qkv: true
 
 - name: wan2_2.default.hopper
   tags: [lucid, hopper, h100, h200]
@@ -171,6 +177,8 @@
     gemm_quantization: fp8
     attention_backend: aiter_fp8
     memory_efficient_replicated_load: true
+    attention_a2a: auto
+    attention_a2a_hadamard: auto
 
 - name: wan2_2.quantgemm_quantattn.gfx950
   tags: [release, mad, lucid, instinct, gfx950, nightly]
@@ -187,12 +195,15 @@
     num_iterations: 1
     num_inference_steps: 40
     use_torch_compile: true
-    attention_backend: aiter_mxfp6
+    use_hybrid_attn_schedule: true
+    hybrid_attn_low_precision_backend: aiter_mxfp4
+    hybrid_attn_high_precision_backend: aiter_mxfp6
     cross_attention_backend: aiter_bf16
     gemm_quantization: low=fp4,high=fp6
     memory_efficient_replicated_load: true
     attention_a2a: auto
     attention_a2a_hadamard: auto
+    attention_a2a_output: mori
 
 - name: wan2_2.quantgemm_quantattn.hopper
   tags: [lucid, hopper, h100, h200]
@@ -247,12 +258,10 @@
     num_iterations: 1
     num_inference_steps: 40
     use_torch_compile: true
-    attention_backend: aiter_fp8_sparge
+    attention_backend: aiter_fp8_sol
+    solattn_beta: 0.5
     cross_attention_backend: aiter
     gemm_quantization: fp8
-    spargeattn_simthreshold: 0.2
-    spargeattn_cdfthreshold: 0.9
-    use_spargeattn_head_balance: true
     memory_efficient_replicated_load: true
 
 - name: wan2_2.quantgemm_sparseattn.gfx950
@@ -270,7 +279,9 @@
     num_iterations: 1
     num_inference_steps: 40
     use_torch_compile: true
-    attention_backend: aiter_mxfp6_sol
+    use_hybrid_attn_schedule: true
+    hybrid_attn_high_precision_backend: aiter_mxfp6_sol
+    hybrid_attn_low_precision_backend: aiter_mxfp4_sol
     cross_attention_backend: aiter_bf16
     gemm_quantization: low=fp4,high=fp6
     solattn_beta: 0.5
