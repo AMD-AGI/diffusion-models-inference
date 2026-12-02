@@ -105,6 +105,10 @@ safe-outputs:
     create-issue: false
 
 pre-agent-steps:
+  # The self-hosted runner keeps $RUNNER_TEMP between jobs, and an earlier job can
+  # leave gh-aw group-writable, which the MCP gateway's config writer refuses.
+  - name: Restrict gh-aw temp directory permissions
+    run: chmod go-w "${RUNNER_TEMP}/gh-aw"
   # The gpu-run handler sees only its declared env, and ${{ env }} does not see the runner's own environment.
   - name: Export the GPU groups for gpu-run
     run: echo "GPU_GROUP_IDS=${GPU_GROUP_IDS:-}" >> "$GITHUB_ENV"
