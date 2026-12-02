@@ -51,6 +51,11 @@ safe-outputs:
     create-issue: false
 
 pre-agent-steps:
+  # Runner check: brr answers, reports GPUs and grants one shared GPU to a command
+  # that does no GPU work. It does not hold up the triage; a failure shows on this step.
+  - name: Check brr and GPUs
+    continue-on-error: true
+    run: bash .github/scripts/brr-check.sh
   - name: Collect runs and compare benchmark results
     env:
       GH_TOKEN: ${{ github.token }}
