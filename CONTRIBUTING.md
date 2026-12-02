@@ -196,9 +196,11 @@ improvements or regressions.
 
 The workflow requires organization-billed Copilot CLI access and GitHub Actions
 permissions to read run logs. Start it with `workflow_dispatch`. Before
-collecting runs, it checks the runner's brr with
-[brr-check.sh](.github/scripts/brr-check.sh): the daemon answers, reports GPUs,
-and grants one shared GPU to a command that does no GPU work. A failed check
+collecting runs, it checks the runner's GPUs and brr with
+[brr-check.sh](.github/scripts/brr-check.sh): a throwaway container gets
+`/dev/kfd` and `/dev/dri` as GPU jobs do and opens each node, and the brr daemon
+answers, reports GPUs, and grants one shared GPU to a command that does no GPU
+work. A failed check
 shows on that step and in the summary without stopping the triage. After changing
 the workflow's frontmatter, regenerate its lock file with
 `gh aw compile daily-benchmark-report`; commit both files. Both agentic
