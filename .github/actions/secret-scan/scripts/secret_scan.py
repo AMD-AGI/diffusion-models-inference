@@ -32,6 +32,7 @@ digest checks out, instead of being downloaded again.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -88,6 +89,22 @@ class Blob:
 
 
 @dataclass
+class ImageSource:
+    """An image manifest to scan, read from a local OCI layout when one is available."""
+
+    reference: str
+    layout: Path | None = None
+
+    @property
+    def trivy_args(self) -> list[str]:
+        return ["--input", str(self.layout)] if self.layout else [self.reference]
+
+    @property
+    def location(self) -> str:
+        return "local blobs" if self.layout else "the registry"
+
+
+@dataclass
 class Finding:
     blob: Blob
     path: str
@@ -123,6 +140,8 @@ def split_reference(ref: str) -> tuple[str, str]:
     return repo, digest
 
 
+# Manifests are fetched by digest and verified, so each is fetched only once.
+@functools.cache
 def fetch_manifest_bytes(repo: str, digest: str) -> bytes:
     result = run(["crane", "manifest", f"{repo}@{digest}"], capture_output=True)
     if result.returncode != 0:
@@ -298,8 +317,12 @@ class LocalBlobs:
             return None
         return dest
 
-    def image_layout(self, repo: str, digest: str) -> Path | None:
-        """Point the layout at one image manifest if all of its blobs are present."""
+    def adopt(self, path: Path, digest: str) -> None:
+        """Move a blob already verified against its digest into the layout."""
+        path.rename(self.path(digest))
+
+    def prepare_image_layout(self, repo: str, digest: str) -> Path | None:
+        """Write the image manifest and point index.json at it if all of its blobs are present."""
         raw = fetch_manifest_bytes(repo, digest)
         manifest = json.loads(raw)
         if not all(self.path(descriptor["digest"]).is_file() for descriptor in manifest_blobs(manifest)):
@@ -457,7 +480,7 @@ def scan_blob(blob: Blob, policy: Path, work: Path, local_blobs: LocalBlobs) -> 
     reports = []
     try:
         source = local_blobs.get(blob.digest)
-        downloaded = source is None
+        is_temp_download = source is None
         if source is None:
             source = download_dir / "blob"
             download_blob(blob, source)
@@ -466,7 +489,7 @@ def scan_blob(blob: Blob, policy: Path, work: Path, local_blobs: LocalBlobs) -> 
         if blob.is_tar_layer:
             roots = ExtractionRoots(scan_root)
             files = extract_layer(source, roots)
-            if downloaded:
+            if is_temp_download:
                 source.unlink()
             extra = f", {len(roots.roots) - 1} extra root(s) for duplicate paths" if len(roots.roots) > 1 else ""
             log(f"    unpacked {files} file(s){extra}")
@@ -475,10 +498,10 @@ def scan_blob(blob: Blob, policy: Path, work: Path, local_blobs: LocalBlobs) -> 
             # Configs, cache configs and attestations are JSON. An image config
             # carries ENV, labels and RUN history, including build arguments.
             shutil.copyfile(source, scan_root / "blob.json")
-            if downloaded:
+            if is_temp_download:
                 # Cache exports lack image configs; keep the small verified
                 # copy so a locally built image can still be scanned locally.
-                source.rename(local_blobs.path(blob.digest))
+                local_blobs.adopt(source, blob.digest)
             scan_roots = [scan_root]
         reports = [run_trivy(root, policy, work) for root in scan_roots]
     finally:
@@ -519,14 +542,15 @@ def image_report_counts(report: dict) -> dict[str, int]:
 
 def scan_image_manifest(
     name: str,
-    reference: str,
+    image: ImageSource,
     platform: str,
-    layout: Path | None,
+    *,
     policy: Path,
     work: Path,
     trivy_cache: Path,
     report_dir: Path,
 ) -> dict:
+    reference = image.reference
     report_path = report_dir / f"{hashlib.sha256((name + reference).encode()).hexdigest()[:16]}.json"
     report_path.unlink(missing_ok=True)
     result = run(
@@ -555,7 +579,7 @@ def scan_image_manifest(
             "--quiet",
             "--skip-version-check",
             "--disable-telemetry",
-            *(["--input", str(layout)] if layout else [reference]),
+            *image.trivy_args,
         ],
         capture_output=True,
         cwd=work,
@@ -702,13 +726,17 @@ def command_scan(args: argparse.Namespace) -> int:
                 annotation("warning", f"{target['name']}: {exc}", "Trivy image scan error")
                 continue
             for digest, platform in manifests:
-                reference = f"{repo}@{digest}"
                 try:
-                    layout = local_blobs.image_layout(repo, digest)
-                    image_source = "local blobs" if layout else "the registry"
-                    log(f"Scanning image {target['name']} ({platform}) from {image_source}: {reference}")
+                    image = ImageSource(f"{repo}@{digest}", local_blobs.prepare_image_layout(repo, digest))
+                    log(f"Scanning image {target['name']} ({platform}) from {image.location}: {image.reference}")
                     image_result = scan_image_manifest(
-                        target["name"], reference, platform, layout, policy, work, trivy_cache, report_dir
+                        target["name"],
+                        image,
+                        platform,
+                        policy=policy,
+                        work=work,
+                        trivy_cache=trivy_cache,
+                        report_dir=report_dir,
                     )
                 except ScanError as exc:
                     image_errors.append(f"{target['name']} ({platform}): {exc}")
