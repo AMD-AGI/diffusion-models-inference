@@ -78,7 +78,7 @@ fi
 echo "opened /dev/kfd and $((total - 1)) render node(s) read-write $who"
 '
 
-# Mirrors gpu-run in nightly-auto-repair.md, without a GPU from brr: opening the
+# Mirrors gpu-run in shared/nightly-auto-repair.md, without a GPU from brr: opening the
 # nodes starts no GPU work.
 check_devices() {
   local out rc=0 gid gids note=

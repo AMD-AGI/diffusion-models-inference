@@ -1,0 +1,121 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Tests a nightly auto-repair branch: the nightly build on gfx950 with tuning and
+# benchmarks but no final image, then requests a benchmark report for the run.
+# The auto-repair workflows call this through their nightly_repair_test safe output.
+name: Nightly Repair Test
+
+on:
+  workflow_call:
+    inputs:
+      git_branch:
+        description: 'Repair branch, auto-repair/<nightly>-run-<run id>'
+        required: true
+        type: string
+      docker_build_args:
+        description: 'Dependency under test: ROCM_RELEASE_ID=<release> or XDIT_COMMIT=<sha>'
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_ORGANIZATION:
+        required: true
+      DOCKERHUB_OAT:
+        required: true
+      HF_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    name: Check repair branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The inputs come from an agent, so only the forms the auto-repair workflows produce pass.
+      - name: Validate inputs
+        env:
+          BRANCH: ${{ inputs.git_branch }}
+          BUILD_ARGS: ${{ inputs.docker_build_args }}
+        run: |
+          case "$BRANCH" in
+            auto-repair/rocm-run-*) pattern='^ROCM_RELEASE_ID=[0-9]{8}-[0-9]+$' ;;
+            auto-repair/xdit-run-*) pattern='^XDIT_COMMIT=[0-9a-f]{40}$' ;;
+            *) pattern= ;;
+          esac
+          if ! [[ "$BRANCH" =~ ^auto-repair/(rocm|xdit)-run-[0-9]+$ ]]; then
+            echo "::error::Not an auto-repair branch: $BRANCH"
+            exit 1
+          fi
+          if ! [[ "$BUILD_ARGS" =~ $pattern ]]; then
+            echo "::error::Build arguments do not match $BRANCH: $BUILD_ARGS"
+            exit 1
+          fi
+
+      # The branch is pushed by a job that runs in parallel with this workflow.
+      - name: Wait for repair branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.git_branch }}
+        run: |
+          for _ in $(seq 40); do
+            if gh api "repos/$GITHUB_REPOSITORY/branches/${BRANCH//\//%2F}" --silent 2>/dev/null; then
+              echo "Found $BRANCH."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::$BRANCH was not pushed within 10 minutes."
+          exit 1
+
+  test:
+    name: Build and benchmark repair
+    needs: [prepare]
+    # build-and-benchmark's MIOpen DB branch job requests contents: write even when skipped.
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-and-benchmark.yml
+    with:
+      framework: xdit
+      git_branch: ${{ inputs.git_branch }}
+      image_tag: nightly-repair-${{ github.run_id }}
+      rebuild: true
+      run_miopen_tuning: true
+      run_benchmarks: true
+      build_final: false
+      create_miopen_db_branch: false
+      disable_docker_cache: true
+      export_docker_cache: false
+      cache_scope: 'nightly-repair'
+      benchmark_flags: "--tag nightly"
+      gpu_runners: gfx950
+      docker_build_args: ${{ inputs.docker_build_args }}
+    secrets:
+      DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
+      DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+  report:
+    name: Request benchmark report
+    needs: [prepare, test]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # github.run_id is the calling auto-repair run, which contains the test jobs.
+      # The report waits for that run to complete.
+      - name: Dispatch daily-benchmark-report for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if ! gh workflow run daily-benchmark-report.lock.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f run_id="$RUN_ID"; then
+            echo "::warning::Could not request the benchmark report for run $RUN_ID."
+          fi

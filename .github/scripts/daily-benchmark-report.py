@@ -11,11 +11,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from functools import cache
 from pathlib import Path
+from time import monotonic, sleep
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 BUILD_WORKFLOW = "build-and-benchmark.yml"
-# Add the upcoming xDiT nightly here; version_job/version_pattern identify the dependency under test.
+# version_job/version_pattern identify the dependency under test, and build_arg pins it in a
+# repair test. Nightlies whose workflow does not exist yet are left out of the daily report.
 NIGHTLIES = (
     {
         "name": "Nightly ROCm",
@@ -24,14 +26,26 @@ NIGHTLIES = (
         "version_label": "ROCm nightly",
         "version_job": "Resolve latest ROCm nightly",
         "version_pattern": re.compile(r"Resolved ROCm nightly release: (\d{8}-\d+)"),
+        "build_arg": "ROCM_RELEASE_ID",
+    },
+    {
+        "name": "Nightly xDiT",
+        "workflow": "nightly-xdit.yml",
+        "framework": "xdit",
+        "version_label": "xDiT commit",
+        "version_job": "Resolve latest xDiT commit",
+        "version_pattern": re.compile(r"Resolved xDiT commit: ([0-9a-f]{40})"),
+        "build_arg": "XDIT_COMMIT",
     },
 )
-ISSUE_LABEL = "nightly-failure"
 HIGHLIGHT_PERCENT = 5.0
 LOOKBACK_DAYS = 3
 LOG_EXCERPT_CHARS = 30000
 # Successful runs may skip benchmarking, so baselines search this many recent runs for latency results.
 BASELINE_CANDIDATES = 5
+# A single-run report is requested by the run itself, shortly before it completes.
+RUN_WAIT_SECONDS = 15 * 60
+RUN_POLL_SECONDS = 30
 
 LATENCY = re.compile(r"Median latency for (\S+): ([0-9]+(?:\.[0-9]+)?) seconds")
 PLANNED = re.compile(r"##\[group\]Experiment \d+/\d+: (\S+)")
@@ -96,6 +110,24 @@ def release_branches(branches):
 def framework(run, default=None):
     match = TITLE.fullmatch(run.get("display_title") or "")
     return match.group(1).lower() if match else default
+
+
+def nightly_for(run):
+    return next((nightly for nightly in NIGHTLIES if run.get("path", "").endswith(f"/{nightly['workflow']}")), None)
+
+
+def workflow_files(repo):
+    pages = api_pages(f"repos/{repo}/actions/workflows?per_page=100")
+    return {Path(workflow["path"]).name for page in pages for workflow in page["workflows"]}
+
+
+def completed_run(repo, run_id):
+    deadline = monotonic() + RUN_WAIT_SECONDS
+    while (run := api(f"repos/{repo}/actions/runs/{run_id}"))["status"] != "completed":
+        if monotonic() >= deadline:
+            raise TimeoutError(f"Run {run_id} did not complete within {RUN_WAIT_SECONDS // 60} minutes.")
+        sleep(RUN_POLL_SECONDS)
+    return run
 
 
 def recent_runs(repo, workflow, since):
@@ -305,21 +337,6 @@ def counts_table(groups):
     return f"**{total} runs: {ok} succeeded, {failed} failed, {cancelled} cancelled.**", "\n".join(lines)
 
 
-def open_issues(repo):
-    endpoint = f"repos/{repo}/issues?state=open&per_page=100&labels={quote(ISSUE_LABEL)}"
-    return [
-        {
-            "number": issue["number"],
-            "title": issue["title"],
-            "url": issue["html_url"],
-            "body": (issue["body"] or "")[:3000],
-        }
-        for page in api_pages(endpoint)
-        for issue in page
-        if "pull_request" not in issue
-    ]
-
-
 def select_runs(repo, runs, start, end):
     selected, in_progress = [], 0
     for run in runs:
@@ -341,7 +358,6 @@ def failure_entry(repo, run, jobs, category, section, fw, current, extra):
     return {
         "category": category,
         "section": section,
-        "create_issue_allowed": category == "nightly",
         "number": run["run_number"],
         "url": run["html_url"],
         "branch": run["head_branch"],
@@ -364,6 +380,22 @@ def failure_entry(repo, run, jobs, category, section, fw, current, extra):
     }
 
 
+def classify(items, default_branch, nightlies):
+    # Nightly workflows run on other branches are watched by hand, so they are reported like build runs.
+    release, development = [], []
+    nightly_runs = {nightly["workflow"]: [] for nightly in nightlies}
+    for item in items:
+        run = item[0]
+        nightly = nightly_for(run)
+        if nightly and nightly["workflow"] in nightly_runs and run["head_branch"] == default_branch:
+            nightly_runs[nightly["workflow"]].append(item)
+        elif release_version(run["head_branch"]):
+            release.append(item)
+        else:
+            development.append(item)
+    return release, [(nightly, nightly_runs[nightly["workflow"]]) for nightly in nightlies], development
+
+
 def run_heading(run, fw, extra=""):
     icon = STATUS_ICON.get(run["conclusion"], "❌")
     return (
@@ -374,37 +406,47 @@ def run_heading(run, fw, extra=""):
 
 def main():
     repo = os.environ["GITHUB_REPOSITORY"]
-    day, start, end = day_window(datetime.now(timezone.utc))
-    since = (start - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
+    run_id = os.environ.get("RUN_ID", "").strip()
     releases = release_branches(
         [branch for page in api_pages(f"repos/{repo}/branches?per_page=100") for branch in page]
     )
     newest_release = releases[0] if releases else None
-
-    build_runs, build_in_progress = select_runs(repo, recent_runs(repo, BUILD_WORKFLOW, since), start, end)
     default_branch = api(f"repos/{repo}")["default_branch"]
-    nightly_runs = []
-    in_progress = build_in_progress
-    for nightly in NIGHTLIES:
-        selected, pending = select_runs(repo, recent_runs(repo, nightly["workflow"], since), start, end)
-        # Nightly workflows run on other branches (e.g. auto-repair tests) are watched by hand, so report them as development runs.
-        nightly_runs.append((nightly, [item for item in selected if item[0]["head_branch"] == default_branch]))
-        build_runs += [item for item in selected if item[0]["head_branch"] != default_branch]
-        in_progress += pending
-    release_runs = [(run, jobs) for run, jobs in build_runs if release_version(run["head_branch"])]
-    dev_runs = [(run, jobs) for run, jobs in build_runs if not release_version(run["head_branch"])]
 
-    summary, table = counts_table(
-        [("Release branches", [run for run, _ in release_runs])]
-        + [(nightly["name"], [run for run, _ in selected]) for nightly, selected in nightly_runs]
-        + [("Development branches", [run for run, _ in dev_runs])]
-    )
-    report = [
-        f"# Daily build and benchmark report - {day} (Europe/Helsinki)",
-        f"Runs completed from {start.isoformat()} through {end.isoformat()} (exclusive).",
-        summary,
-        table,
-    ]
+    if run_id:
+        if not run_id.isdigit():
+            raise ValueError(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
+        run = completed_run(repo, run_id)
+        items, in_progress = [(run, jobs_for(repo, run["id"]))], 0
+        nightlies = [nightly for nightly in NIGHTLIES if nightly is nightly_for(run)]
+        report = [
+            f"# Build and benchmark report - run #{run['run_number']}",
+            f"[{md(run['display_title'])}]({run['html_url']}) on `{md(run['head_branch'])}` — {md(run['conclusion'])}.",
+        ]
+    else:
+        day, start, end = day_window(datetime.now(timezone.utc))
+        since = (start - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
+        existing = workflow_files(repo)
+        nightlies = [nightly for nightly in NIGHTLIES if nightly["workflow"] in existing]
+        items, in_progress = select_runs(repo, recent_runs(repo, BUILD_WORKFLOW, since), start, end)
+        for nightly in nightlies:
+            selected, pending = select_runs(repo, recent_runs(repo, nightly["workflow"], since), start, end)
+            items += selected
+            in_progress += pending
+        report = [
+            f"# Daily build and benchmark report - {day} (Europe/Helsinki)",
+            f"Runs completed from {start.isoformat()} through {end.isoformat()} (exclusive).",
+        ]
+    release_runs, nightly_runs, dev_runs = classify(items, default_branch, nightlies)
+
+    if not run_id:
+        report.extend(
+            counts_table(
+                [("Release branches", [run for run, _ in release_runs])]
+                + [(nightly["name"], [run for run, _ in selected]) for nightly, selected in nightly_runs]
+                + [("Development branches", [run for run, _ in dev_runs])]
+            )
+        )
     if in_progress:
         report.append(f"{in_progress} run(s) still in progress are not included.")
     report.append(
@@ -414,10 +456,10 @@ def main():
     )
 
     failures = []
-    issues_cache = None
 
-    report.append("\n## Release branches")
-    if not release_runs:
+    if release_runs or not run_id:
+        report.append("\n## Release branches")
+    if not release_runs and not run_id:
         report.append("No release branch runs completed in this period.")
     for run, jobs in sorted(
         release_runs, key=lambda item: (release_version(item[0]["head_branch"]), item[0]["run_number"]), reverse=True
@@ -444,7 +486,8 @@ def main():
             report.append("Failure triage follows below.")
 
     def compatibility_section(title, runs, category, nightly=None):
-        nonlocal issues_cache
+        if not runs and run_id:
+            return
         report.append(f"\n## {title}")
         if not runs:
             report.append("No runs completed in this period.")
@@ -474,9 +517,6 @@ def main():
             report.append(benchmark_table(current, [baseline], current.keys()))
             if run["conclusion"] != "success":
                 if nightly:
-                    if issues_cache is None:
-                        issues_cache = open_issues(repo)
-                    extra["open_issues"] = issues_cache
                     extra["last_success"] = last_nightly_success(repo, nightly, run)
                 failures.append(failure_entry(repo, run, jobs, category, title, fw, current, extra))
                 report.append("Failure triage follows below.")
@@ -508,6 +548,7 @@ def last_nightly_success(repo, nightly, run):
     return {
         "number": previous["run_number"],
         "url": previous["html_url"],
+        "head_sha": previous["head_sha"],
         "version": dependency_version(repo, jobs_for(repo, previous["id"]), nightly),
     }
 
