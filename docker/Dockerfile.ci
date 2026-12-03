@@ -207,6 +207,7 @@ ARG PYTORCH_ROCM_ARCH
 RUN python pytorch_audio_repo.py checkout --gitrepo-origin https://github.com/ROCm/audio.git --repo-hashtag ${PYTORCH_AUDIO_COMMIT} --jobs 8 --depth 1
 RUN mkdir -p /wheel && \
     cd pytorch_audio && \
+    HIPCC_COMPILE_FLAGS_APPEND="-isystem ${ROCM_HOME}/include/hipccl" \
     PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH}" USE_ROCM=1 USE_CUDA=0 USE_FFMPEG=1 USE_OPENMP=1 BUILD_SOX=0 \
     python setup.py bdist_wheel && \
     mv dist/*.whl /wheel && \
