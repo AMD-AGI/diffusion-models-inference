@@ -5,6 +5,9 @@ name: Nightly xDiT Build and Benchmark
 run-name: "Nightly xDiT ${{ github.event_name == 'schedule' && github.event.schedule || 'manual' }}"
 
 on:
+  push:
+    branches:
+      - feature/agentic-run-analyzer-workflow
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
