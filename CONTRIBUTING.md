@@ -180,11 +180,12 @@ cancelled runs are counted but not analysed, and in-progress runs are excluded.
 - **Release branches** (`release/vXX.XX`): every benchmark is listed and
   compared against the previous release branch and the previous successful run
   on the same branch. Missing results show `N/A` and failed ones `FAILED`.
-- **Nightlies** (Nightly ROCm, and Nightly xDiT once
-  `.github/workflows/nightly-xdit.yml` exists): benchmarked models are compared
-  against the newest release, and the tested dependency version is shown.
-  Additional nightlies are added to `NIGHTLIES` in
-  [the collector](.github/scripts/daily-benchmark-report.py).
+- **Nightlies** ([Nightly ROCm](.github/workflows/nightly-rocm.yml) and
+  [Nightly xDiT](.github/workflows/nightly-xdit.yml)): benchmarked models are
+  compared against the newest release, and the tested dependency version is
+  shown. A nightly run that built nothing because its dependency was unchanged
+  is listed as skipped and is not counted. Additional nightlies are added to
+  `NIGHTLIES` in [the collector](.github/scripts/daily-benchmark-report.py).
 - **Development branches**: same as nightlies. Nightly workflow runs on
   branches other than the default branch are reported here.
 
@@ -218,8 +219,7 @@ Two agentic workflows try to repair failed nightlies:
 [Nightly ROCm Auto-Repair](.github/workflows/nightly-rocm-auto-repair.md) for
 [Nightly ROCm](.github/workflows/nightly-rocm.yml), and
 [Nightly xDiT Auto-Repair](.github/workflows/nightly-xdit-auto-repair.md) for
-the xDiT nightly (`.github/workflows/nightly-xdit.yml`, which does not exist yet;
-until it does, the xDiT workflow stops before the agent starts). Both import
+[Nightly xDiT](.github/workflows/nightly-xdit.yml). Both import
 [a shared component](.github/workflows/shared/nightly-auto-repair.md) with the
 common steps, tools and instructions; each workflow adds its network access and
 guidance on the nightly's usual failures. ROCm repairs usually concern the
@@ -246,7 +246,8 @@ The agent then does one of two things:
   [Nightly Repair Test](.github/workflows/nightly-repair-test.yml) through
   `call-workflow`. It runs Build and Benchmark on the branch with the nightly's
   version (`ROCM_RELEASE_ID` or `XDIT_COMMIT`) on gfx950, with MIOpen tuning
-  and benchmarks with `--tag nightly`, and without the final image. Then it
+  and benchmarks with `--tag nightly`, and without the final image. ROCm tests
+  build without the layer cache; xDiT tests reuse main's cache. Then it
   dispatches the [daily report](.github/workflows/daily-benchmark-report.md) for
   the auto-repair run, from the auto-repair run's branch. GitHub only accepts
   the dispatch once it knows the report workflow, normally from the default

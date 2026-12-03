@@ -116,6 +116,13 @@ def nightly_for(run):
     return next((nightly for nightly in NIGHTLIES if run.get("path", "").endswith(f"/{nightly['workflow']}")), None)
 
 
+def unchanged_nightly(run, jobs, nightly):
+    # A scheduled nightly whose dependency has not changed succeeds without building anything.
+    return run["conclusion"] == "success" and all(
+        job["conclusion"] == "skipped" for job in jobs if job["name"] != nightly["version_job"]
+    )
+
+
 def workflow_files(repo):
     pages = api_pages(f"repos/{repo}/actions/workflows?per_page=100")
     return {Path(workflow["path"]).name for page in pages for workflow in page["workflows"]}
@@ -316,7 +323,7 @@ def baseline_lines(baselines):
     return ["\n".join(lines)]
 
 
-STATUS_ICON = {"success": "✅", "cancelled": "⏹️"}
+STATUS_ICON = {"success": "✅", "cancelled": "⏹️", "skipped": "⏭️"}
 
 
 def outcome(run):
@@ -396,11 +403,12 @@ def classify(items, default_branch, nightlies):
     return release, [(nightly, nightly_runs[nightly["workflow"]]) for nightly in nightlies], development
 
 
-def run_heading(run, fw, extra=""):
-    icon = STATUS_ICON.get(run["conclusion"], "❌")
+def run_heading(run, fw, extra="", conclusion=None):
+    conclusion = conclusion or run["conclusion"]
+    icon = STATUS_ICON.get(conclusion, "❌")
     return (
         f"\n### {icon} [{md(run['head_branch'])} · {md(fw or 'unknown framework')} · run #{run['run_number']}]"
-        f"({run['html_url']}) — {md(run['conclusion'])}{extra}"
+        f"({run['html_url']}) — {md(conclusion)}{extra}"
     )
 
 
@@ -438,15 +446,28 @@ def main():
             f"Runs completed from {start.isoformat()} through {end.isoformat()} (exclusive).",
         ]
     release_runs, nightly_runs, dev_runs = classify(items, default_branch, nightlies)
+    unchanged = {
+        run["id"]
+        for nightly, selected in nightly_runs
+        for run, jobs in selected
+        if unchanged_nightly(run, jobs, nightly)
+    }
 
     if not run_id:
         report.extend(
             counts_table(
                 [("Release branches", [run for run, _ in release_runs])]
-                + [(nightly["name"], [run for run, _ in selected]) for nightly, selected in nightly_runs]
+                + [
+                    (nightly["name"], [run for run, _ in selected if run["id"] not in unchanged])
+                    for nightly, selected in nightly_runs
+                ]
                 + [("Development branches", [run for run, _ in dev_runs])]
             )
         )
+        if unchanged:
+            report.append(
+                f"{len(unchanged)} nightly run(s) found no dependency change and built nothing; they are not counted."
+            )
     if in_progress:
         report.append(f"{in_progress} run(s) still in progress are not included.")
     report.append(
@@ -499,6 +520,12 @@ def main():
                 version = dependency_version(repo, jobs, nightly)
                 extra["dependency"] = {"label": nightly["version_label"], "version": version}
                 heading = f" · {nightly['version_label']} `{md(version or 'unknown')}`"
+            if run["id"] in unchanged:
+                report.append(run_heading(run, fw, heading, "skipped"))
+                report.append(
+                    f"{nightly['version_label']} is unchanged since the last successful run; nothing was built."
+                )
+                continue
             report.append(run_heading(run, fw, heading))
             if run["conclusion"] == "cancelled":
                 report.append("Cancelled; not analysed.")
@@ -537,20 +564,25 @@ def last_nightly_success(repo, nightly, run):
         f"repos/{repo}/actions/workflows/{nightly['workflow']}/runs"
         f"?per_page=20&status=success&branch={quote(run['head_branch'], safe='')}"
     )
-    candidates = [
-        candidate
-        for candidate in api(endpoint)["workflow_runs"]
-        if timestamp(candidate["run_started_at"]) < timestamp(run["run_started_at"])
-    ]
-    if not candidates:
-        return None
-    previous = max(candidates, key=lambda candidate: timestamp(candidate["run_started_at"]))
-    return {
-        "number": previous["run_number"],
-        "url": previous["html_url"],
-        "head_sha": previous["head_sha"],
-        "version": dependency_version(repo, jobs_for(repo, previous["id"]), nightly),
-    }
+    candidates = sorted(
+        (
+            candidate
+            for candidate in api(endpoint)["workflow_runs"]
+            if timestamp(candidate["run_started_at"]) < timestamp(run["run_started_at"])
+        ),
+        key=lambda candidate: timestamp(candidate["run_started_at"]),
+        reverse=True,
+    )
+    for previous in candidates:
+        jobs = jobs_for(repo, previous["id"])
+        if not unchanged_nightly(previous, jobs, nightly):
+            return {
+                "number": previous["run_number"],
+                "url": previous["html_url"],
+                "head_sha": previous["head_sha"],
+                "version": dependency_version(repo, jobs, nightly),
+            }
+    return None
 
 
 if __name__ == "__main__":

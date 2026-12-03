@@ -88,7 +88,9 @@ jobs:
       run_benchmarks: true
       build_final: false
       create_miopen_db_branch: false
-      disable_docker_cache: true
+      # A ROCm release changes every stage, so ROCm tests build clean; xDiT
+      # tests reuse main's cache and rebuild only from ARG XDIT_COMMIT.
+      disable_docker_cache: ${{ startsWith(inputs.docker_build_args, 'ROCM_RELEASE_ID=') }}
       export_docker_cache: false
       cache_scope: 'nightly-repair'
       benchmark_flags: "--tag nightly"
