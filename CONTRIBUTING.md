@@ -180,30 +180,30 @@ cancelled runs are counted but not analysed, and in-progress runs are excluded.
 - **Release branches** (`release/vXX.XX`): every benchmark is listed and
   compared against the previous release branch and the previous successful run
   on the same branch. Missing results show `N/A` and failed ones `FAILED`.
-- **Nightlies** (Nightly ROCm): benchmarked models are compared against the
-  newest release, and the tested dependency version is shown. AI triage
-  classifies failures; non-transient ones get an issue labelled
-  `nightly-failure`, or a comment on a matching open issue. Additional
-  nightlies are added to `NIGHTLIES` in
+- **Nightlies** (Nightly ROCm, and Nightly xDiT once
+  `.github/workflows/nightly-xdit.yml` exists): benchmarked models are compared
+  against the newest release, and the tested dependency version is shown.
+  Additional nightlies are added to `NIGHTLIES` in
   [the collector](.github/scripts/daily-benchmark-report.py).
-- **Development branches**: same as nightlies, but no issues are created.
-  Nightly workflow runs on branches other than the default branch, such as
-  repair tests, are reported here.
+- **Development branches**: same as nightlies. Nightly workflow runs on
+  branches other than the default branch are reported here.
 
-Comparisons only use runs of the same framework and skip baselines without
-benchmark results. Latency changes of 5% or more are highlighted as
-improvements or regressions.
+AI triage classifies each failure as transient, regression or unclear and
+suggests a likely cause and next step; the report only writes the Actions
+summary and creates no issues. Comparisons
+only use runs of the same framework and skip baselines without benchmark
+results. Latency changes of 5% or more are highlighted as improvements or
+regressions.
+
+With the `run_id` input, the report covers only that workflow run, waiting up
+to 15 minutes for it to complete, and its summary is titled with the run
+number. The auto-repair tests use this to report on their build and benchmark
+jobs.
 
 The workflow requires organization-billed Copilot CLI access and GitHub Actions
-permissions to read run logs. Start it with `workflow_dispatch`. Before
-collecting runs, it checks the runner's GPUs and brr with
-[brr-check.sh](.github/scripts/brr-check.sh): a throwaway container gets
-`/dev/kfd` and `/dev/dri` as GPU jobs do and opens each node, and the brr daemon
-answers, reports GPUs, and grants one shared GPU to a command that does no GPU
-work. A failed check
-shows on that step and in the summary without stopping the triage. After changing
+permissions to read run logs. Start it with `workflow_dispatch`. After changing
 the workflow's frontmatter, regenerate its lock file with
-`gh aw compile daily-benchmark-report`; commit both files. Both agentic
+`gh aw compile daily-benchmark-report`; commit both files. All agentic
 workflows run on the self-hosted `awf` runner with `runner.topology: arc-dind`.
 Compile them with gh-aw v1.2.1
 (`gh extension install github/gh-aw --pin v1.2.1 --force`), because the
@@ -214,44 +214,72 @@ focused tests with `python3 -m unittest discover -s .github/scripts/tests -p
 
 ### Nightly auto-repair
 
-The [auto-repair workflow](.github/workflows/nightly-auto-repair.md) is started
-manually with an open `nightly-failure` issue number, or without one to pick the
-newest issue that has no repair attempt. [Its collector](.github/scripts/nightly-auto-repair.py)
-gathers the linked failed nightly run, its logs, and the commits since the last
-successful nightly. Copilot then either explains on the issue why the failure is
-out of scope, or opens a draft PR from `auto-repair/issue-<number>` and
-dispatches a repair test of
-[Nightly ROCm](.github/workflows/nightly-rocm.yml) on that branch with the same
-ROCm release. If the organization does not allow GitHub Actions to create pull
-requests, the branch is still pushed and an issue with a link for creating the
-PR by hand is opened instead. Nightly ROCm runs on `auto-repair/*` branches are
-repair tests: they skip MIOpen tuning and the final image unless those failed,
-use their own image tag and cache scope, and post their result to the PR, or
-the fallback issue, and to the `nightly-failure` issue. Each issue gets one
-attempt; delete the branch to retry.
+Two agentic workflows try to repair failed nightlies:
+[Nightly ROCm Auto-Repair](.github/workflows/nightly-rocm-auto-repair.md) for
+[Nightly ROCm](.github/workflows/nightly-rocm.yml), and
+[Nightly xDiT Auto-Repair](.github/workflows/nightly-xdit-auto-repair.md) for
+the xDiT nightly (`.github/workflows/nightly-xdit.yml`, which does not exist yet;
+until it does, the xDiT workflow stops before the agent starts). Both import
+[a shared component](.github/workflows/shared/nightly-auto-repair.md) with the
+common steps, tools and instructions; each workflow adds its network access and
+guidance on the nightly's usual failures. ROCm repairs usually concern the
+nightly deb packages, while xDiT repairs usually concern the patches applied
+with `git apply` in the Dockerfile that are outdated because xDiT has merged
+them.
+
+Start a workflow with `workflow_dispatch` and the ID of a failed nightly run,
+or without one to take the newest completed run of that nightly on the default
+branch. [The collector](.github/scripts/nightly-repair-context.py) stops the
+workflow before the agent runs if the run is not a failed run of that nightly,
+or if its repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists.
+Each failed run gets one attempt; delete the branch to retry. Otherwise it
+gathers the run's jobs, logs and first error, the dependency version under test,
+and the repository changes since the last successful nightly.
+
+The agent then does one of two things:
+
+- **Repair**: it writes its change as a patch. A separate job pushes the patch as
+  one commit to the repair branch and opens an issue labelled `auto-repair`
+  describing the change and linking the branch. No pull request is created.
+  Patches that change nothing or touch `.github/` are refused. When the
+  dependency version is known, the agent also starts
+  [Nightly Repair Test](.github/workflows/nightly-repair-test.yml) through
+  `call-workflow`. It runs Build and Benchmark on the branch with the nightly's
+  version (`ROCM_RELEASE_ID` or `XDIT_COMMIT`) on gfx950, with MIOpen tuning
+  and benchmarks with `--tag nightly`, and without the final image. Then it
+  dispatches the [daily report](.github/workflows/daily-benchmark-report.md) for
+  the auto-repair run, from the auto-repair run's branch. GitHub only accepts
+  the dispatch once it knows the report workflow, normally from the default
+  branch; a failed dispatch is only a warning.
+- **No repair**: for transient failures, bugs that cannot be patched or pinned
+  around from this repository, fixes that need `.github/` changes, or causes it
+  cannot identify, it opens an `[auto-repair diagnosis]` issue with the evidence,
+  hypotheses and next steps. Blocked investigations are reported as incomplete.
+
+The test build runs code from the repair branch with the Docker Hub and
+Hugging Face secrets, so review repair issues before trusting their results.
+Before the agent starts, the workflow cleans up after earlier jobs on the runner
+and checks the runner's GPUs and brr with
+[brr-check.sh](.github/scripts/brr-check.sh). A throwaway container gets
+`/dev/kfd` and `/dev/dri` as GPU jobs do and opens each node. Then the brr
+daemon must answer, report GPUs, and grant one shared GPU to a command that does
+no GPU work. A failed check is passed to the agent, which then skips the GPU
+tools. Otherwise the agent can run short checks with the `gpu-run`, `gpu-wait`,
+`gpu-cancel` and `gpu-status` tools, which queue a command in a container
+through [brr](brr/), one job at a time; any job still running is cancelled
+after the agent finishes.
 
 The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
-which is a runner in the infrastructure's AWF mode.
-Its network allowlist includes GitHub, the default infrastructure domains, and HTTPS access
-to `nightly.repo.amd.com`. It can inspect upstream sources and compare nightly
-package indexes, archive contents and headers without installing ROCm. For
-short GPU checks it has `gpu-run`, `gpu-wait`, `gpu-cancel` and `gpu-status`
-tools. They queue a command in a container through [brr](brr/), one job at a
-time. Full validation remains in the dispatched repair test.
-
-Before declining a repair, the agent must investigate the first diagnostic and
-publish concrete evidence, hypotheses and next steps. When there is no source
-issue, it opens an `auto-repair` diagnosis issue instead of silently recording a
-no-op. Blocked investigations are reported as incomplete. An evidence-backed
-repair does not require local reproduction before its test is dispatched.
-After editing the workflow, regenerate its lock file with
-`gh aw compile nightly-auto-repair` using gh-aw v1.2.1, and commit both files.
-
-Each run is capped at 1000 AI credits, and the workflow at 3000 per day. It only
-works once `nightly-rocm.yml` with its repair inputs is on the default branch,
-because the dispatched run uses the workflow file from the fix branch. Run its
-focused tests with `python3 -m unittest discover -s .github/scripts/tests -p
-'test_nightly_auto_repair.py'`.
+which is a runner in the infrastructure's AWF mode. Its network allowlist
+includes GitHub and the default infrastructure domains, plus HTTPS access to
+`nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
+and issues in this repository. Each run is capped at 1000 AI credits, and each
+workflow at 3000 per day. After editing a workflow or the shared component,
+regenerate the lock files with
+`gh aw compile nightly-rocm-auto-repair nightly-xdit-auto-repair` using gh-aw
+v1.2.1, and commit the Markdown and lock files. Run the collector's focused
+tests with `python3 -m unittest discover -s .github/scripts/tests -p
+'test_nightly_repair_context.py'`.
 
 ## Common contribution patterns
 
