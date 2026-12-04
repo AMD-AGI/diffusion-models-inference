@@ -216,20 +216,21 @@ pre-agent-steps:
   # upload does not overwrite an older copy; push-repair-branch must see only this run's patch.
   - name: Remove stale repair patch
     run: rm -f /tmp/gh-aw/aw-repair.patch "${RUNNER_TEMP}/gh-aw/aw-repair.patch"
-  # GPU jobs from earlier runs stay in the work directory. If a job's worker was killed,
-  # its /out can keep files that only the container's root may change; in rootless DinD
-  # a container's root can, so one opens them up for removal.
-  - name: Remove earlier GPU jobs
+  # GPU jobs and downloaded models from earlier runs stay in the work directory. If a
+  # job's worker was killed, its /out can keep files that only the container's root may
+  # change, and downloaded models belong to it; in rootless DinD a container's root can,
+  # so one opens them up for removal.
+  - name: Remove earlier GPU jobs and downloaded models
     env:
       CLEANUP_IMAGE: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     run: |
-      jobs=$RUNNER_TEMP/gpu-jobs
-      if ! rm -rf "$jobs" 2>/dev/null; then
-        timeout 2m docker run --rm --network none --mount "type=bind,src=$jobs,dst=/jobs" \
-          "$CLEANUP_IMAGE" chmod -R a+rwX /jobs >/dev/null 2>&1 || true
-        rm -rf "$jobs" 2>/dev/null ||
-          echo "::warning::Could not remove $jobs; GPU job ids continue after the earlier jobs'."
-      fi
+      for dir in "$RUNNER_TEMP/gpu-jobs" "$RUNNER_TEMP/hf-download"; do
+        if ! rm -rf "$dir" 2>/dev/null; then
+          timeout 2m docker run --rm --network none --mount "type=bind,src=$dir,dst=/clean" \
+            "$CLEANUP_IMAGE" chmod -R a+rwX /clean >/dev/null 2>&1 || true
+          rm -rf "$dir" 2>/dev/null || echo "::warning::Could not remove $dir."
+        fi
+      done
   # A container opens the GPU device nodes, and brr answers, reports GPUs and grants
   # one shared GPU to a command, without GPU work. A failure does not stop the
   # investigation; the agent then skips the GPU tools.
@@ -238,10 +239,36 @@ pre-agent-steps:
     continue-on-error: true
     run: bash .github/scripts/brr-check.sh
   # The gpu-run handler sees only its declared env, and ${{ env }} does not see the runner's own environment.
+  # GPU jobs see the cache through the Docker daemon, whose containers' root is not
+  # the host's root in rootless DinD, so a container mounting it as gpu-run does
+  # lists it. The cache is exported only if that works.
   - name: Export the runner's GPU groups and HuggingFace cache for gpu-run
+    id: hf-cache
+    env:
+      PROBE_IMAGE: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     run: |
       echo "GPU_GROUP_IDS=${GPU_GROUP_IDS:-}" >> "$GITHUB_ENV"
-      echo "HF_CACHE_HOST_PATH=${HF_CACHE_HOST_PATH:-}" >> "$GITHUB_ENV"
+      cache=${HF_CACHE_HOST_PATH:-}
+      listing='' error=''
+      if [ -n "$cache" ] && [ -d "$cache" ]; then
+        stderr=$(mktemp)
+        # shellcheck disable=SC2016 # expanded by the container's shell
+        if listing=$(timeout 2m docker run --rm --network none \
+            --mount "type=bind,src=$cache,dst=/hf_cache,readonly" "$PROBE_IMAGE" \
+            sh -c 'cd /hf_cache && ls >/dev/null && if [ -e hub ]; then cd hub && ls -1; fi' 2>"$stderr"); then
+          echo "GPU jobs can read $cache: $(grep -c '^models--' <<<"$listing") model(s)"
+        else
+          error="GPU jobs cannot read $cache: $(tail -n 1 "$stderr" | tr -d '\r')"
+          listing='' cache=''
+          echo "::warning::$error"
+        fi
+        rm -f "$stderr"
+      fi
+      echo "HF_CACHE_HOST_PATH=$cache" >> "$GITHUB_ENV"
+      {
+        echo "listing=$(tr '\n' ' ' <<<"$listing")"
+        echo "error=$error"
+      } >> "$GITHUB_OUTPUT"
   - name: Collect repair context
     env:
       GH_TOKEN: ${{ github.token }}
@@ -251,6 +278,8 @@ pre-agent-steps:
       ATTEMPT: ${{ inputs.attempt }}
       PREVIOUS_RUN: ${{ inputs.previous_run }}
       GPU_CHECK: ${{ steps.brr-check.outcome }}
+      HF_CACHE_LISTING: ${{ steps.hf-cache.outputs.listing }}
+      HF_CACHE_ERROR: ${{ steps.hf-cache.outputs.error }}
     run: python3 .github/scripts/nightly-repair-context.py
   # With any_branch, the first attempt works on the default branch's tip rather than this workflow's commit.
   - name: Check out the repair's base commit
@@ -281,16 +310,31 @@ pre-agent-steps:
       git log --oneline -5
 
 post-steps:
-  # gpu-run's workers are detached from the job, so the runner does not stop them.
-  - name: Stop GPU jobs
+  # gpu-run's and gpu-download's workers are detached from the job, so the runner does
+  # not stop them. The downloaded models are deleted as the pre-step deletes leftovers.
+  - name: Stop GPU jobs and remove downloaded models
     if: always()
+    env:
+      CLEANUP_IMAGE: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     run: |
       for job in "$RUNNER_TEMP"/gpu-jobs/*/; do
         if [ -s "$job/pid" ] && [ ! -e "$job/status" ]; then
           kill "$(cat "$job/pid")" 2>/dev/null || true
         fi
       done
-      docker ps -aq --filter "name=^auto-repair-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-" | xargs -r docker rm -f
+      # The stopping workers remove their containers too, so removal can already be in progress.
+      filter="name=^auto-repair-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
+      for _ in $(seq 60); do
+        docker ps -aq --filter "$filter" | xargs -r docker rm -f >/dev/null 2>&1 || true
+        [ -z "$(docker ps -aq --filter "$filter")" ] && break
+        sleep 1
+      done
+      downloads=$RUNNER_TEMP/hf-download
+      if ! rm -rf "$downloads" 2>/dev/null; then
+        timeout 5m docker run --rm --network none --mount "type=bind,src=$downloads,dst=/clean" \
+          "$CLEANUP_IMAGE" chmod -R a+rwX /clean >/dev/null 2>&1 || true
+        rm -rf "$downloads" 2>/dev/null || echo "::warning::Could not remove $downloads; the next run tries again."
+      fi
 
 # These run on the runner, outside the agent sandbox. gpu-run starts a ROCm
 # container on the runner's DinD daemon and runs the command in it under brr,
@@ -305,6 +349,12 @@ post-steps:
 # DinD is rootless, so container root is another host user than the runner:
 # /out is world-writable, and the worker makes its contents so before removing
 # the container.
+# gpu-download is the only tool with network access and the HuggingFace token. It
+# fetches a model that a failed experiment needs, from an allowlist the collector
+# exports before the agent starts, into $RUNNER_TEMP/hf-download. It runs a pinned
+# Python image with a pinned huggingface_hub, with nothing from the checkout or
+# the agent but the model id and file patterns. GPU jobs mount the downloads
+# read-only, and a post-step deletes them.
 mcp-scripts:
   gpu-status:
     description: Show this node's GPU allocations and brr queue (brr status)
@@ -314,7 +364,8 @@ mcp-scripts:
       Start a GPU job: a bash command run on this node's GPUs, queued by brr, in
       a fresh container of the given image with the checkout mounted read-only
       as the working directory, /out for output files (read them with
-      gpu-files), the HuggingFace cache read-only and offline, and no network.
+      gpu-files), the cached and gpu-download's models read-only and offline
+      through HF_HUB_CACHE, and no network.
       With gpus 0 the job gets no GPUs and does not go through brr. Returns a
       job id at once; get the progress and result with gpu-wait. Only one job
       may be active at a time.
@@ -343,6 +394,7 @@ mcp-scripts:
     run: |
       set -euo pipefail
       jobs_dir=$RUNNER_TEMP/gpu-jobs
+      downloads=$RUNNER_TEMP/hf-download
 
       if [ "${GPU_RUN_WORKER:-}" = 1 ]; then
         # The detached worker started below; its output is the job's log.
@@ -399,11 +451,20 @@ mcp-scripts:
           --mount "type=bind,src=$GITHUB_WORKSPACE,dst=$GITHUB_WORKSPACE,readonly"
           --workdir "$GITHUB_WORKSPACE"
           --mount "type=bind,src=$dir/out,dst=/out")
-        # The policy allows the cache only read-only, so HF_HOME's other caches stay in the container.
+        # The policy allows the caches only read-only, so HF_HOME's other caches stay in the container.
+        hubs=0
         if [ -n "${HF_CACHE_HOST_PATH:-}" ] && [ -d "$HF_CACHE_HOST_PATH" ]; then
-          args+=(--mount "type=bind,src=$HF_CACHE_HOST_PATH,dst=/hf_cache,readonly" -e HF_HUB_CACHE=/hf_cache/hub)
+          args+=(--mount "type=bind,src=$HF_CACHE_HOST_PATH,dst=/hf_cache,readonly")
+          hubs=$((hubs + 1))
+        fi
+        if [ -d "$downloads/hub" ]; then
+          args+=(--mount "type=bind,src=$downloads,dst=/hf_download,readonly")
+          hubs=$((hubs + 1))
+        fi
+        if [ "$hubs" -gt 0 ]; then
+          args+=(-e HF_HUB_CACHE=/tmp/hf_hub)
         else
-          echo "gpu-run: this runner has no HuggingFace cache, so no model weights are available"
+          echo "gpu-run: this runner has no HuggingFace cache that GPU jobs can read, and gpu-download has fetched no models, so no model weights are available"
         fi
         if [ "$GPU_COUNT" -gt 0 ]; then
           args+=(--device /dev/kfd --device /dev/dri
@@ -425,6 +486,16 @@ mcp-scripts:
         docker run "${args[@]}" --entrypoint sleep "$GPU_IMAGE" "$((s + 120))" >/dev/null
         if ! docker exec "$name" sh -c 'command -v python3 && command -v bash && command -v timeout' >/dev/null; then
           echo "gpu-run: $GPU_IMAGE lacks python3, bash or timeout, which gpu-run needs"
+          status=2
+          exit
+        fi
+        # One hub cache links every model; a downloaded copy replaces a cached one.
+        # shellcheck disable=SC2016 # expanded by the container's shell
+        if [ "$hubs" -gt 0 ] && ! docker exec "$name" sh -c 'mkdir -p /tmp/hf_hub &&
+            for model in /hf_cache/hub/models--* /hf_download/hub/models--*; do
+              if [ -d "$model" ]; then ln -sfn "$model" "/tmp/hf_hub/${model##*/}" || exit; fi
+            done'; then
+          echo "gpu-run: could not link the models into /tmp/hf_hub"
           status=2
           exit
         fi
@@ -473,7 +544,7 @@ mcp-scripts:
         if [ "$(date +%s)" -gt $(($(cat "$d/started") + $(cat "$d/seconds" 2>/dev/null || echo 1800) + 200)) ]; then
           continue
         fi
-        echo "GPU job ${d##*/} is still active. Wait for it with gpu-wait, or stop it with gpu-cancel, before starting another." >&2
+        echo "Job ${d##*/} is still active. Wait for it with gpu-wait, or stop it with gpu-cancel, before starting another." >&2
         exit 2
       done
       id=1
@@ -503,22 +574,229 @@ mcp-scripts:
         exit 1
       fi
       echo "Started GPU job $id: $gpus GPU(s) in $image, at most $minutes minute(s). Call gpu-wait with id $id for its progress and result."
+  gpu-download:
+    description: >-
+      Start downloading a model from HuggingFace for later gpu-run jobs, which
+      then load it offline through HF_HUB_CACHE until this run ends. Only the
+      repair context's downloadable_models, the failed experiments' models that
+      the runner's cache lacks, and at most 150 GiB in all. Returns a job id at
+      once; get the progress and result with gpu-wait. It is a job like
+      gpu-run's, and only one job may be active at a time.
+    inputs:
+      model:
+        type: string
+        required: true
+        description: A repository id from downloadable_models, such as Wan-AI/Wan2.2-I2V-A14B-Diffusers
+      include:
+        type: string
+        default: ""
+        description: >-
+          Space-separated glob patterns of the files to download, such as
+          "model_index.json transformer/*"; empty for the whole repository,
+          which .ci/run.py needs
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      DOWNLOADABLE_MODELS: ${{ env.DOWNLOADABLE_MODELS }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    run: |
+      set -euo pipefail
+      jobs_dir=$RUNNER_TEMP/gpu-jobs
+      downloads=$RUNNER_TEMP/hf-download
+      # huggingface_hub is installed when the download starts, into this image.
+      image=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+      hub_version=2.5.0
+      cap_gib=150
+      reserve_gib=20
+      minutes=60
+
+      if [ "${GPU_DOWNLOAD_WORKER:-}" = 1 ]; then
+        # The detached worker started below; its output is the job's log.
+        dir=$GPU_JOB_DIR
+        echo "$$" >"$dir/pid"
+        name=$(cat "$dir/container")
+        deadline=$(($(cat "$dir/started") + $(cat "$dir/seconds")))
+        status=1
+        child=
+        finish() {
+          if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          echo "$status" >"$dir/status.tmp"
+          mv "$dir/status.tmp" "$dir/status"
+        }
+        trap finish EXIT
+        trap 'status=143; echo "gpu-download: the download was stopped"; exit' TERM INT
+        # Waiting on a background child keeps the download stoppable by gpu-cancel.
+        bg() {
+          local rc=0
+          "$@" &
+          child=$!
+          wait "$child" || rc=$?
+          child=
+          return "$rc"
+        }
+
+        echo pulling >"$dir/state"
+        if ! docker image inspect "$image" >/dev/null 2>&1 && ! bg timeout 10m docker pull -q "$image"; then
+          echo "gpu-download: docker pull $image failed or ran out of time"
+          exit
+        fi
+        echo downloading >"$dir/state"
+        # The size check counts what the run's downloads already hold.
+        IFS= read -r -d '' download_py <<'PY' || true
+      import os
+      import shutil
+      import sys
+      import threading
+      import time
+
+      from huggingface_hub import snapshot_download
+
+      GIB = 1 << 30
+      ROOT = "/hf_download"
+      model = os.environ["MODEL"]
+      patterns = os.environ["INCLUDE"].split() or None
+      cap = int(os.environ["CAP_GIB"]) * GIB
+      reserve = int(os.environ["RESERVE_GIB"]) * GIB
+
+
+      def stored():
+          total = 0
+          for parent, _, files in os.walk(ROOT):
+              for name in files:
+                  path = os.path.join(parent, name)
+                  if not os.path.islink(path):
+                      total += os.lstat(path).st_size
+          return total
+
+
+      def progress(start, size):
+          while True:
+              time.sleep(30)
+              print(f"gpu-download: {(stored() - start) / GIB:.1f} of {size / GIB:.1f} GiB downloaded", flush=True)
+
+
+      try:
+          plan = snapshot_download(model, cache_dir=f"{ROOT}/hub", allow_patterns=patterns, dry_run=True)
+          need = sum(entry.file_size for entry in plan if entry.will_download)
+          have = stored()
+          free = shutil.disk_usage(ROOT).free
+          print(
+              f"gpu-download: {model}: {len(plan)} file(s), {need / GIB:.1f} GiB to download; this run's downloads "
+              f"hold {have / GIB:.1f} of {cap // GIB} GiB; {free / GIB:.0f} GiB free on the runner",
+              flush=True,
+          )
+          if have + need > cap:
+              sys.exit(f"gpu-download: refused: this run's downloads would exceed {cap // GIB} GiB")
+          if need > free - reserve:
+              sys.exit(f"gpu-download: refused: the runner would have less than {reserve // GIB} GiB free")
+          threading.Thread(target=progress, args=(have, need), daemon=True).start()
+          path = snapshot_download(model, cache_dir=f"{ROOT}/hub", allow_patterns=patterns)
+      except Exception as error:
+          sys.exit(f"gpu-download: {type(error).__name__}: {error}")
+      print(f"gpu-download: {model} is in {path}; gpu-run jobs load it through HF_HUB_CACHE", flush=True)
+      PY
+        s=$((deadline - $(date +%s)))
+        if [ "$s" -lt 60 ]; then
+          echo "gpu-download: the job used up its time before the download started"
+          exit
+        fi
+        status=0
+        # shellcheck disable=SC2016 # expanded by the container's shell
+        bg timeout -k 15 "$s" docker run --rm --name "$name" \
+          --mount "type=bind,src=$downloads,dst=/hf_download" \
+          -e HF_TOKEN -e MODEL="$GPU_MODEL" -e INCLUDE="$GPU_INCLUDE" -e HUB_VERSION="$hub_version" \
+          -e CAP_GIB="$cap_gib" -e RESERVE_GIB="$reserve_gib" -e DOWNLOAD_PY="$download_py" \
+          -e HF_HUB_DISABLE_PROGRESS_BARS=1 -e HF_HUB_DISABLE_TELEMETRY=1 -e HF_XET_CHUNK_CACHE_SIZE_BYTES=0 \
+          --entrypoint sh "$image" -c '
+            pip install --quiet --no-cache-dir --disable-pip-version-check --root-user-action=ignore \
+              --only-binary=:all: "huggingface_hub==$HUB_VERSION" && exec python3 -c "$DOWNLOAD_PY"' ||
+          status=$?
+        exit
+      fi
+
+      model=${INPUT_MODEL:-}
+      include=${INPUT_INCLUDE:-}
+      repo_re='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+      pattern_re='^[][A-Za-z0-9._*?/-]{1,200}$'
+      if [[ ! $model =~ $repo_re ]] || [[ " ${DOWNLOADABLE_MODELS:-} " != *" $model "* ]]; then
+        echo "model must be one of the repair context's downloadable_models: ${DOWNLOADABLE_MODELS:-none}" >&2
+        exit 2
+      fi
+      read -ra patterns <<<"$include"
+      if [ "${#patterns[@]}" -gt 50 ]; then
+        echo "include takes at most 50 patterns" >&2
+        exit 2
+      fi
+      for pattern in "${patterns[@]}"; do
+        if [[ ! $pattern =~ $pattern_re ]]; then
+          echo "include patterns may hold only letters, digits and . _ - / * ? [ ]: $pattern" >&2
+          exit 2
+        fi
+      done
+
+      mkdir -p "$jobs_dir"
+      # Container root is another host user under rootless DinD.
+      if [ ! -d "$downloads" ]; then
+        mkdir -m 0777 "$downloads"
+      fi
+      exec 9>"$jobs_dir/.lock"
+      flock 9
+      for d in "$jobs_dir"/*/; do
+        d=${d%/}
+        [ -d "$d" ] && [ ! -e "$d/status" ] || continue
+        # A worker that died without a status, or a job past its deadline, is no longer active.
+        if [ -s "$d/pid" ] && ! kill -0 "$(cat "$d/pid")" 2>/dev/null; then
+          continue
+        fi
+        if [ "$(date +%s)" -gt $(($(cat "$d/started") + $(cat "$d/seconds" 2>/dev/null || echo 1800) + 200)) ]; then
+          continue
+        fi
+        echo "Job ${d##*/} is still active. Wait for it with gpu-wait, or stop it with gpu-cancel, before starting another." >&2
+        exit 2
+      done
+      id=1
+      while ! mkdir "$jobs_dir/$id" 2>/dev/null; do
+        id=$((id + 1))
+        if [ "$id" -gt 999 ]; then
+          echo "too many GPU jobs in this run" >&2
+          exit 2
+        fi
+      done
+      dir=$jobs_dir/$id
+      date +%s >"$dir/started"
+      echo "$((minutes * 60))" >"$dir/seconds"
+      printf 'download of %s\n' "$model" >"$dir/image"
+      printf '%s\n' "auto-repair-${RUN_ID:-local}-$id" >"$dir/container"
+      GPU_DOWNLOAD_WORKER=1 GPU_JOB_DIR=$dir GPU_MODEL=$model GPU_INCLUDE="${patterns[*]}" \
+        setsid "$0" </dev/null >"$dir/log" 2>&1 9>&- &
+      for _ in $(seq 50); do
+        [ -s "$dir/pid" ] && break
+        sleep 0.1
+      done
+      if [ ! -s "$dir/pid" ]; then
+        echo "Download job $id did not start:" >&2
+        tail -c 2000 "$dir/log" >&2
+        exit 1
+      fi
+      echo "Started download job $id: $model, at most $minutes minutes. Call gpu-wait with id $id for its progress and result."
   gpu-wait:
     description: >-
-      Wait up to 45 seconds for a gpu-run job. Returns its state and the end of
-      its output so far, or, once it has finished, the start and end of its
-      output and its exit status. Call again while it is still active.
+      Wait up to 45 seconds for a gpu-run or gpu-download job. Returns its
+      state and the end of its output so far, or, once it has finished, the
+      start and end of its output and its exit status. Call again while it is
+      still active.
     inputs:
       id:
         type: number
         required: true
-        description: Job id returned by gpu-run
+        description: Job id returned by gpu-run or gpu-download
     run: |
       set -euo pipefail
       id=${INPUT_ID:-}
       dir=$RUNNER_TEMP/gpu-jobs/$id
       if [[ ! $id =~ ^[1-9][0-9]{0,2}$ ]] || [ ! -d "$dir" ]; then
-        echo "no GPU job $id; use an id returned by gpu-run" >&2
+        echo "no job $id; use an id returned by gpu-run or gpu-download" >&2
         exit 2
       fi
       log=$dir/log
@@ -539,9 +817,10 @@ mcp-scripts:
         case $(cat "$dir/state" 2>/dev/null || true) in
           pulling) state="pulling the image" ;;
           running) state="in brr, queued or running (see brr's messages)" ;;
+          downloading) state="downloading the model" ;;
           *) state="starting" ;;
         esac
-        echo "GPU job $id ($image) is $state, $(($(date +%s) - started)) s into its $limit s."
+        echo "Job $id ($image) is $state, $(($(date +%s) - started)) s into its $limit s."
         echo "--- end of the output so far ---"
         tail -c 3000 "$log"
         echo
@@ -559,7 +838,7 @@ mcp-scripts:
         tail -c 24000 "$log"
       fi
       echo
-      echo "GPU job $id ($image) finished after $(($(stat -c %Y "$dir/status") - started)) s."
+      echo "Job $id ($image) finished after $(($(stat -c %Y "$dir/status") - started)) s."
       echo "exit status: $status"
       case $status in
         11) echo "brr could not reach its daemon, so the workload did not run." ;;
@@ -572,22 +851,22 @@ mcp-scripts:
         echo "/out holds $(find "$dir/out" -type f 2>/dev/null | wc -l) file(s); list and read them with gpu-files and id $id."
       fi
   gpu-cancel:
-    description: Stop a gpu-run job that is still active, releasing its GPUs
+    description: Stop a gpu-run job that is still active, releasing its GPUs, or a gpu-download job
     inputs:
       id:
         type: number
         required: true
-        description: Job id returned by gpu-run
+        description: Job id returned by gpu-run or gpu-download
     run: |
       set -euo pipefail
       id=${INPUT_ID:-}
       dir=$RUNNER_TEMP/gpu-jobs/$id
       if [[ ! $id =~ ^[1-9][0-9]{0,2}$ ]] || [ ! -d "$dir" ]; then
-        echo "no GPU job $id; use an id returned by gpu-run" >&2
+        echo "no job $id; use an id returned by gpu-run or gpu-download" >&2
         exit 2
       fi
       if [ -e "$dir/status" ]; then
-        echo "GPU job $id has already finished; gpu-wait returns its result."
+        echo "Job $id has already finished; gpu-wait returns its result."
         exit 0
       fi
       if [ -s "$dir/pid" ]; then
@@ -598,10 +877,10 @@ mcp-scripts:
         sleep 1
       done
       if [ ! -e "$dir/status" ]; then
-        echo "GPU job $id did not stop within 40 s" >&2
+        echo "Job $id did not stop within 40 s" >&2
         exit 1
       fi
-      echo "Stopped GPU job $id; gpu-wait with id $id returns its output."
+      echo "Stopped job $id; gpu-wait with id $id returns its output."
   gpu-files:
     description: >-
       List, read or search the files a finished gpu-run job wrote to /out. An
@@ -637,11 +916,11 @@ mcp-scripts:
       id=${INPUT_ID:-}
       dir=$RUNNER_TEMP/gpu-jobs/$id
       if [[ ! $id =~ ^[1-9][0-9]{0,2}$ ]] || [ ! -d "$dir" ]; then
-        echo "no GPU job $id; use an id returned by gpu-run" >&2
+        echo "no job $id; use an id returned by gpu-run or gpu-download" >&2
         exit 2
       fi
       if [ ! -e "$dir/status" ]; then
-        echo "GPU job $id is still active; wait for it with gpu-wait, or stop it with gpu-cancel, first." >&2
+        echo "Job $id is still active; wait for it with gpu-wait, or stop it with gpu-cancel, first." >&2
         exit 2
       fi
       # A lost job's container may still be running, so stop it writing to /out.
@@ -688,7 +967,7 @@ mcp-scripts:
       except re.error as error:
           fail(f"grep is not a valid Python regular expression: {error}")
       if not os.path.isdir(root):
-          fail("This GPU job has no /out directory.")
+          fail("This job has no /out directory; gpu-download jobs have none.")
       # realpath resolves symlinks, so a link cannot lead outside /out.
       target = os.path.realpath(os.path.join(root, path))
       if target != root and not target.startswith(root + os.sep):
@@ -838,7 +1117,7 @@ mcp-scripts:
 
 Read `/tmp/gh-aw/agent/repair-context.json`, produced by the collection step. It
 holds the failed nightly run as `failure` (jobs, failed steps, failed
-benchmarks, the tail of the failed-step logs, the first error in those logs with
+benchmarks and, as `failed_models`, their models, the tail of the failed-step logs, the first error in those logs with
 surrounding lines as `first_error_excerpt`, which is usually closest to the root
 cause, `benchmark_logs`, the dependency version under test and the last
 successful nightly, with the image it benchmarked when known); the repository
@@ -848,7 +1127,10 @@ commit you work on and the branch will start from; `gpu_check`, the outcome of
 the runner's GPU check; `benchmark_image`, the image the failed nightly
 benchmarked, or `null` when the nightly does not record one; `hf_cache`, the
 HuggingFace cache that GPU jobs see read-only at `/hf_cache` and the models it
-holds, or `null` when this runner has none; `test`, the inputs for the repair
+holds, or `null` when this runner has none; when GPU jobs cannot read the
+runner's cache, its `path` is `null` and `error` says why;
+`downloadable_models`, the models of the failed experiments in `failure` and
+`previous_test` that `hf_cache` lacks, which `gpu-download` can fetch; `test`, the inputs for the repair
 test, or `null` when the dependency version under test is unknown; `attempt`
 and `max_attempts`; and, from the second attempt on, `previous_test`, the
 failed repair test of the previous attempt in the same shape as `failure`, and
@@ -898,7 +1180,9 @@ again unless `previous_test` shows it is not fixed.
 
 If `gpu_check` is not `success`, the runner's GPUs or brr are not usable: do
 not start jobs with GPUs, and say in your output that GPU checks were
-unavailable. Jobs with `gpus` 0 may still work.
+unavailable. Jobs with `gpus` 0 may still work. If `hf_cache.error` is set,
+quote it in your output as a runner problem; GPU jobs then have only the
+models fetched with `gpu-download`.
 
 The node's GPUs are shared with other jobs through brr, which queues every GPU
 workload. Use them only through these tools, which run outside your sandbox:
@@ -918,9 +1202,13 @@ workload. Use them only through these tools, which run outside your sandbox:
   `/out`: the last lines of a file, the lines from a given line on, or the lines
   matching a regular expression in one file or a whole directory.
 - `gpu-cancel` stops an active job and releases its GPUs.
+- `gpu-download` starts a job that downloads a model in `downloadable_models`
+  from HuggingFace for later `gpu-run` jobs, and returns its id at once; follow
+  it with `gpu-wait` like a `gpu-run` job.
 
-Only one job can be active at a time. Each job gets `minutes` from `gpu-run`,
-30 by default and at most 60, including the image pull and the queue wait.
+Only one job can be active at a time. Each `gpu-run` job gets `minutes`, 30 by
+default and at most 60, including the image pull and the queue wait; a
+`gpu-download` job gets 60.
 Before you finish, wait for or cancel every job you started.
 
 Follow brr's rules:
@@ -951,9 +1239,10 @@ Each job's container has:
   what you change, such as a source tree from the image, under `/tmp`;
 - `/out`, an empty directory for the job's output files, which stay readable
   with `gpu-files` after the job;
-- when `hf_cache` is not `null`, the HuggingFace cache read-only at `/hf_cache`,
-  with `HF_HUB_CACHE` and `HF_HUB_OFFLINE=1` set, so only the models in
-  `hf_cache.models` can be loaded and nothing can be downloaded;
+- `HF_HUB_OFFLINE=1`, and `HF_HUB_CACHE` set to a directory of read-only
+  links to the models in `hf_cache.models`, when `hf_cache.path` is not
+  `null`, and to the models fetched with `gpu-download`, which replace cached
+  copies; only those can be loaded, and nothing can be downloaded;
 - 128 GB of shared memory and no seccomp filter, as the benchmark jobs have.
 
 Use the GPUs freely to investigate: import modules, compile and run small HIP
@@ -962,8 +1251,18 @@ reproducers, run the failing benchmark experiment or `xdit` command, and run
 patched copies of the image's sources. Pick `minutes` to fit the workload. Put
 logs and results under `/out` and read them with `gpu-files` instead of
 printing large output; `gpu-wait` shows only the start and end of the output.
-When a model is not in `hf_cache`, reproduce the failing code path without
-its weights, for example by calling the failing function directly.
+When a failed experiment's model is not in `hf_cache`, it is in
+`downloadable_models`: if running the experiment or loading the model would
+settle a hypothesis or check a fix, fetch it with `gpu-download` first. The
+benchmark runner `.ci/run.py` loads the whole repository, so download it whole
+unless your own code loads only some files, which `include` then selects. The
+downloads of a run may hold at most 150 GiB together and must leave 20 GiB of
+the runner's disk free; a large model can take most of an hour, and the job
+stops after 60 minutes, so start it early and investigate other things while it
+runs. Report a refused download as a blocked check, and retry a failed one at
+most once. The downloads are deleted when the run ends. Otherwise
+reproduce the failing code path without the weights, for example by calling the
+failing function directly.
 
 Report each GPU job you ran, with its image, `gpus`, command and result.
 

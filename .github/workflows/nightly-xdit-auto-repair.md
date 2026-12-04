@@ -127,7 +127,8 @@ requires on PyPI.
 3. Reproduce it on the GPUs with `benchmark_image`, one experiment per job and
    `gpus` set to the experiment's GPU count (shown in the excerpt's
    `Experiment <i>/<n>: <name> (<k> GPU(s))` line). When its model is in
-   `hf_cache.models`, rerun the experiment as CI does, with this repository's
+   `hf_cache.models`, or once you have fetched it whole with `gpu-download`,
+   rerun the experiment as CI does, with this repository's
    `benchmark_configs/xdit/` as copied into the image:
 
    ```

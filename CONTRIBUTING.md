@@ -303,20 +303,33 @@ Hugging Face secrets, so review repair issues before trusting their results.
 Before the agent starts, the workflow cleans up after earlier jobs on the runner
 and checks the runner's GPUs and brr with
 [brr-check.sh](.github/scripts/brr-check.sh). A throwaway container gets
-`/dev/kfd` and `/dev/dri` as GPU jobs do and opens each node. Then the brr
+`/dev/kfd` and `/dev/dri` as GPU jobs do and opens `/dev/kfd` and each render
+node; nodes of inactive compute partitions, which amdgpu refuses with `ENOENT`,
+are skipped, but at least one render node must open. Then the brr
 daemon must answer, report GPUs, and grant one shared GPU to a command that does
 no GPU work. A failed check is passed to the agent, which then skips the GPU
-tools. Otherwise the agent can run GPU jobs with the `gpu-run`, `gpu-wait`,
+tools. Another throwaway container lists the runner's Hugging Face cache as GPU
+jobs mount it; if that fails, GPU jobs get no cache, and the agent reports the
+error. The cache and its directories must be readable by containers' root, which
+in rootless DinD is not the host's root. Otherwise the agent can run GPU jobs with the `gpu-run`, `gpu-wait`,
 `gpu-cancel`, `gpu-status` and `gpu-files` tools, which queue a command in a
 container through [brr](brr/), one job at a time; any job still running is
 cancelled after the agent finishes. A job gets up to 8 GPUs (or none) for up to
 60 minutes, without network access. It sees the checkout read-only, the
-runner's Hugging Face cache read-only and offline at `/hf_cache`, and a
+runner's Hugging Face cache and the run's downloads read-only and offline
+through `HF_HUB_CACHE=/tmp/hf_hub`, which links their models, and a
 writable `/out` whose files the agent reads with `gpu-files`, and it has the
 benchmark jobs' 128 GB of shared memory and no seccomp filter. A job with GPUs
 gets brr mounted in its container and runs its command under `brr run`, which
-grants the GPUs. Jobs left by earlier runs on the runner are removed before the
-agent starts.
+grants the GPUs. The `gpu-download` tool downloads a model in the same job
+queue, with the `HF_TOKEN` secret, in a pinned `python:3.12-slim` image that
+installs a pinned `huggingface_hub` when it starts. Only the models of the
+failed experiments that the cache lacks may be downloaded: the collector
+exports them as `DOWNLOADABLE_MODELS` before the agent starts. A run's
+downloads go to `$RUNNER_TEMP/hf-download`, may hold 150 GiB and must leave
+20 GiB of disk free, and are deleted after the agent finishes. Jobs and
+downloads left by earlier runs on the runner are removed before the agent
+starts.
 
 The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist

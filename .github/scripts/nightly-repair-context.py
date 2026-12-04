@@ -44,6 +44,9 @@ MAX_ARTIFACT_BYTES = 4 << 30
 LOG_SUFFIXES = (".txt", ".json", ".log", ".csv")
 MAX_LOG_BYTES = 64 << 20
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# .ci/run.py names each model before running its experiments, in every container of a sweep split by brr.
+MODEL_LINE = re.compile(r" - INFO: Running experiments for model: (\S+)")
+HF_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class RepairRefused(Exception):
@@ -166,6 +169,7 @@ def previous_test(repo, name, run_id, logs_dir):
         "first_error_excerpt": first_error_excerpt(log),
         "log_excerpt": log[-report.LOG_EXCERPT_CHARS :],
         "benchmark_logs": benchmark_logs(repo, run, failed_experiments(repo, failed), logs_dir),
+        "failed_models": sorted(failed_models(repo, failed)),
     }
 
 
@@ -253,15 +257,31 @@ def failed_experiments(repo, jobs):
     return failed
 
 
-def cached_models(host_path):
-    # GPU jobs mount the runner's HuggingFace cache read-only at /hf_cache, as the benchmark jobs do.
-    if not host_path or not Path(host_path).is_dir():
+def failed_models(repo, jobs):
+    # The models of the experiments that failed in these benchmark jobs. A sweep without brr repeats its failures
+    # at the end, after other models, so an experiment keeps the model named before its first failure.
+    models = {}
+    for job in jobs:
+        if not report.ARCH.search(job["name"]):
+            continue
+        model = None
+        for line in report.job_log(repo, job["id"]).splitlines():
+            if match := MODEL_LINE.search(line):
+                model = match.group(1)
+            elif (match := report.FAILED.search(line)) and model and HF_REPO.fullmatch(model):
+                models.setdefault(match.group(1), model)
+    return set(models.values())
+
+
+def cached_models(host_path, listing="", error=""):
+    # A pre-step lists the runner's HuggingFace cache from a container that mounts it
+    # read-only at /hf_cache, as GPU jobs do, and exports the cache only if that works.
+    if error:
+        return {"path": None, "models": [], "error": error}
+    if not host_path:
         return None
-    hub = Path(host_path) / "hub"
     models = sorted(
-        entry.name.removeprefix("models--").replace("--", "/")
-        for entry in (hub.iterdir() if hub.is_dir() else ())
-        if entry.name.startswith("models--")
+        name.removeprefix("models--").replace("--", "/") for name in listing.split() if name.startswith("models--")
     )
     return {"path": "/hf_cache", "models": models}
 
@@ -299,6 +319,7 @@ def collect(
     if error:
         failure["benchmark_log_error"] = error
     failure["benchmark_logs"] = benchmark_logs(repo, run, current.failed if current else set(), logs_dir)
+    failure["failed_models"] = sorted(failed_models(repo, [job for job in jobs if job["conclusion"] in FAILED]))
     base_commit = None
     if attempt == 1:
         # GitHub refused to let the workflow token push a branch started from an older commit of another branch,
@@ -312,6 +333,15 @@ def collect(
         )
     log, _ = report.log_for(repo, run["id"], failed=True)
     failure["first_error_excerpt"] = first_error_excerpt(log)
+    last_test = previous_test(repo, name, previous_run, logs_dir) if attempt > 1 else None
+    hf_cache = cached_models(
+        os.environ.get("HF_CACHE_HOST_PATH"),
+        os.environ.get("HF_CACHE_LISTING", ""),
+        os.environ.get("HF_CACHE_ERROR", ""),
+    )
+    # gpu-download fetches only these: the failed experiments' models that GPU jobs do not have.
+    downloadable = set(failure["failed_models"]).union(last_test["failed_models"] if last_test else ())
+    downloadable -= set(hf_cache["models"] if hf_cache else ())
     return {
         "failure": failure,
         "changes_since_last_success": repository_changes(repo, previous and previous["head_sha"], run["head_sha"]),
@@ -319,12 +349,13 @@ def collect(
         "base_commit": base_commit,
         "attempt": attempt,
         "max_attempts": MAX_ATTEMPTS,
-        "previous_test": previous_test(repo, name, previous_run, logs_dir) if attempt > 1 else None,
+        "previous_test": last_test,
         "repair_issue": repair_issue(repo, branch) if attempt > 1 else None,
         "gpu_check": gpu_check or "skipped",
         # The image the failed run benchmarked, when known; GPU jobs can run it.
         "benchmark_image": report.benchmark_image(repo, jobs, nightly),
-        "hf_cache": cached_models(os.environ.get("HF_CACHE_HOST_PATH")),
+        "hf_cache": hf_cache,
+        "downloadable_models": sorted(downloadable),
         # Inputs for nightly-repair-test; without the dependency version a test would not reproduce the nightly.
         "test": {"git_branch": branch, "docker_build_args": f"{nightly['build_arg']}={version}"} if version else None,
     }
@@ -356,6 +387,10 @@ def main():
         print(f"::error::Repair not attempted: {refusal}", file=sys.stderr)
         sys.exit(1)
     (output / "repair-context.json").write_text(json.dumps(context, indent=2))
+    # The agent can edit its context file, so gpu-download reads its allowlist from the job's environment.
+    if env_file := os.environ.get("GITHUB_ENV"):
+        with open(env_file, "a") as env:
+            env.write(f"DOWNLOADABLE_MODELS={' '.join(context['downloadable_models'])}\n")
     print(
         f"Repair context for {context['failure']['url']} written; "
         f"attempt {context['attempt']} of {MAX_ATTEMPTS} on {context['branch']}."

@@ -4,7 +4,8 @@
 
 # Checks that this runner can use its GPUs and brr, without doing GPU work: a
 # throwaway container gets /dev/kfd and /dev/dri the way GPU jobs get them and
-# opens each node, the brr client reaches its daemon, the daemon reports GPUs,
+# opens each node of an active compute partition, the brr client reaches its
+# daemon, the daemon reports GPUs,
 # and brr grants one shared GPU to a command that only prints the device
 # variables brr set for it. Writes the results to the step summary, and fails
 # when a check fails. GPUs that stay busy for the whole wait are reported but do
@@ -51,20 +52,33 @@ trap write_summary EXIT
 
 # Runs in the device check's container. `<>` opens a node read-write, as ROCm
 # does, and closes it at once; it would also create a missing file, hence -c.
+# Partitionable GPUs such as the MI300 and MI350 series have a render node for
+# each possible compute partition, and amdgpu refuses to open those of inactive
+# partitions with ENOENT, which busybox reports as "nonexistent directory".
+# ROCm skips them too, so they are counted but are not failures.
 # shellcheck disable=SC2016 # expanded by the container's shell
 device_probe='
 ls -ln /dev/kfd /dev/dri
 total=0
 bad=0
+renders=0
+inactive=0
 first=
 for f in /dev/kfd /dev/dri/renderD*; do
   total=$((total + 1))
   if [ ! -c "$f" ]; then
     err="$f: missing or not a device node"
   elif err=$({ true <>"$f"; } 2>&1); then
+    case $f in /dev/dri/*) renders=$((renders + 1)) ;; esac
     continue
   else
     err="$f: ${err##*: }"
+    case $f:$err in
+      /dev/dri/*"nonexistent directory" | /dev/dri/*"No such file or directory")
+        inactive=$((inactive + 1))
+        continue
+        ;;
+    esac
   fi
   echo "$err"
   bad=$((bad + 1))
@@ -75,7 +89,15 @@ if [ "$bad" != 0 ]; then
   echo "could not open $bad of $total device node(s) $who; first: $first"
   exit 1
 fi
-echo "opened /dev/kfd and $((total - 1)) render node(s) read-write $who"
+if [ "$renders" = 0 ]; then
+  echo "opened /dev/kfd, but none of $inactive render node(s) $who: no compute partition is active"
+  exit 1
+fi
+skipped=
+if [ "$inactive" != 0 ]; then
+  skipped="; $inactive render node(s) of inactive compute partitions refused with ENOENT"
+fi
+echo "opened /dev/kfd and $renders render node(s) read-write $who$skipped"
 '
 
 # Mirrors gpu-run in shared/nightly-auto-repair.md, without a GPU from brr: opening the
