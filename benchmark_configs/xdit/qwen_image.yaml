@@ -15,7 +15,8 @@
     num_iterations: 25
     ulysses_degree: 8
     use_torch_compile: true
-    attention_backend: aiter
+    attention_backend: aiter_bf16
+    mha_v4_kv_splits: auto
     memory_efficient_replicated_load: true
     use_parallel_vae: true
     enable_tiling: true
