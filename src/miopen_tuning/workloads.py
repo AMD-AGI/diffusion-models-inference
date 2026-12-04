@@ -229,6 +229,10 @@ def import_collected_workloads(
             source = artifact_dir / file_name
             target = target_workload_path(workloads_dir, name, arch)
             entry["target"] = str(target)
+            if not source.is_file() or not _commands(source):
+                entry["status"] = "rejected"
+                entry["reasons"].append("collected command file is missing or empty")
+                continue
             valid: set[str] = set()
             for line_number, command in enumerate(_commands(source), 1):
                 try:

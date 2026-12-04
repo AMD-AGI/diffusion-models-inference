@@ -57,6 +57,22 @@ class WorkloadImportTest(unittest.TestCase):
         self.assertEqual(report["counts"]["rejected"], 1)
         self.assertFalse((self.workloads / "flux.txt").exists())
 
+    def test_rejects_missing_or_empty_collected_file_without_writing(self):
+        (self.workloads / "flux.txt").write_text(f"{GOOD}\n")
+        self.manifest({"name": "flux", "file": "flux.txt", "benchmark_status": "succeeded", "collection_status": "collected"})
+        for contents in (None, "", "# comment only\n"):
+            with self.subTest(contents=contents):
+                source = self.artifact / "flux.txt"
+                source.unlink(missing_ok=True)
+                if contents is not None:
+                    source.write_text(contents)
+
+                report = import_collected_workloads([self.artifact], self.workloads, write=True)
+
+                self.assertEqual(report["counts"]["rejected"], 1)
+                self.assertEqual(report["imports"][0]["removed"], [])
+                self.assertEqual((self.workloads / "flux.txt").read_text(), f"{GOOD}\n")
+
     def test_reports_workloads_without_commands(self):
         self.manifest({"name": "empty", "file": None, "benchmark_status": "succeeded", "collection_status": "no_commands"})
 
