@@ -7,6 +7,13 @@ import-schema:
     options: [rocm, xdit]
     required: true
     description: Nightly to repair
+  any_branch:
+    type: boolean
+    default: false
+    description: >-
+      Without a run_id, take the nightly's newest completed run on any branch instead of the
+      default branch, and start the first attempt from the failing run's commit instead of
+      this workflow's commit
 
 network:
   allowed:
@@ -110,6 +117,7 @@ safe-outputs:
             GH_TOKEN: ${{ github.token }}
             GH_REPO: ${{ github.repository }}
             NIGHTLY: ${{ github.aw.import-inputs.nightly }}
+            ANY_BRANCH: ${{ github.aw.import-inputs.any_branch }}
             ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
             RUN_ID: ${{ github.event.inputs.run_id }}
           run: |
@@ -137,18 +145,28 @@ safe-outputs:
             auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
             echo "::add-mask::$auth"
             git_auth() { git -c http.extraheader="AUTHORIZATION: basic $auth" "$@"; }
+            base=$GITHUB_SHA
             rc=0
             git_auth ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null || rc=$?
             case "$rc:$ATTEMPT" in
               0:1) fail "$branch already exists." ;;
-              2:1) ;;
+              2:1) if [ "$ANY_BRANCH" = true ]; then
+                     # The collector's base_commit, looked up again: the agent's context is not trusted here.
+                     nightly_run=${branch##*-run-}
+                     base=$(gh api "repos/$GH_REPO/actions/runs/$nightly_run" \
+                       --jq "select(.path == \".github/workflows/nightly-${NIGHTLY}.yml\") | .head_sha") ||
+                       fail "Could not look up run $nightly_run."
+                     [[ "$base" =~ ^[0-9a-f]{40}$ ]] || fail "Run $nightly_run is not a nightly-${NIGHTLY}.yml run."
+                     git_auth fetch -q --no-tags --depth=1 origin "$base"
+                     git checkout -q FETCH_HEAD
+                   fi ;;
               0:*) git_auth fetch -q --no-tags --depth=1 origin "refs/heads/$branch"
                    git checkout -q FETCH_HEAD ;;
               2:*) fail "Attempt $ATTEMPT continues $branch, which does not exist." ;;
               *) fail "Could not check whether $branch exists." ;;
             esac
 
-            # The agent made the patch on this commit: github.sha on the first attempt, the branch's head later.
+            # The agent made the patch on this commit: base_commit on the first attempt, the branch's head later.
             git apply --index "$patch"
             mapfile -d '' -t files < <(git diff --cached --name-only --no-renames -z)
             [ "${#files[@]}" -gt 0 ] || fail "The patch changes nothing."
@@ -179,7 +197,7 @@ safe-outputs:
               echo "Added attempt $ATTEMPT to $branch and commented on $url."
             else
               printf '\n\n---\nBranch [`%s`](%s/tree/%s) ([changes](%s/compare/%s...%s)), proposed by [this run](%s).\n' \
-                "$branch" "$repo_url" "$branch" "$repo_url" "$GITHUB_SHA" "$branch" "$run_url" >>"$body"
+                "$branch" "$repo_url" "$branch" "$repo_url" "$base" "$branch" "$run_url" >>"$body"
               url=$(gh issue create --title "[auto-repair] $title" --label auto-repair --body-file "$body")
               echo "Pushed $branch and opened $url."
             fi
@@ -215,11 +233,26 @@ pre-agent-steps:
     env:
       GH_TOKEN: ${{ github.token }}
       NIGHTLY: ${{ github.aw.import-inputs.nightly }}
+      ANY_BRANCH: ${{ github.aw.import-inputs.any_branch }}
       RUN_ID: ${{ inputs.run_id }}
       ATTEMPT: ${{ inputs.attempt }}
       PREVIOUS_RUN: ${{ inputs.previous_run }}
       GPU_CHECK: ${{ steps.brr-check.outcome }}
     run: python3 .github/scripts/nightly-repair-context.py
+  # With any_branch, the first attempt works on the failing run's commit rather than this workflow's.
+  - name: Check out the repair's base commit
+    if: ${{ inputs.attempt == '' || inputs.attempt == '1' }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    run: |
+      set -euo pipefail
+      base=$(jq -r .base_commit /tmp/gh-aw/agent/repair-context.json)
+      [ "$base" != "$(git rev-parse HEAD)" ] || exit 0
+      auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+      echo "::add-mask::$auth"
+      git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --no-tags --depth=20 origin "$base"
+      git checkout -q --detach FETCH_HEAD
+      git log --oneline -5
   # A later attempt builds on the earlier commits, so the agent works on the branch.
   - name: Check out the repair branch
     if: ${{ inputs.attempt != '' && inputs.attempt != '1' }}
@@ -522,7 +555,8 @@ benchmarks, the tail of the failed-step logs, the first error in those logs with
 surrounding lines as `first_error_excerpt`, which is usually closest to the root
 cause, the dependency version under test and the last successful nightly); the
 repository commits and files changed since that success; the exact `branch` for
-a fix; `gpu_check`, the outcome of the runner's GPU check; `test`, the inputs
+a fix; `base_commit`, on the first attempt the commit you work on and the
+branch will start from; `gpu_check`, the outcome of the runner's GPU check; `test`, the inputs
 for the repair test, or `null` when the dependency version under test is
 unknown; `attempt` and `max_attempts`; and, from the second attempt on,
 `previous_test`, the failed repair test of the previous attempt in the same
@@ -546,7 +580,7 @@ fails, the next attempt starts automatically with that test's failure as
 `previous_test`; after the last one fails, the repair stops and a person takes
 over.
 
-On the first attempt the working directory is the repository's commit and the
+On the first attempt the working directory is `base_commit` and the
 branch does not exist yet. From the second attempt on, the working directory is
 the head of `branch`, holding the earlier attempts' commits; read them with
 `git log` and `git show`. Start from `previous_test.first_error_excerpt` and

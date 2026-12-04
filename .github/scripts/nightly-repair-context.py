@@ -20,6 +20,8 @@ spec.loader.exec_module(report)
 
 MAX_COMMITS = 50
 MAX_FILES = 200
+# Without a RUN_ID, the newest completed run among the nightly's latest runs is repaired.
+LATEST_RUNS = 20
 # nightly-repair-test.yml starts no attempt beyond this; keep its MAX_ATTEMPTS equal.
 MAX_ATTEMPTS = 3
 # The name of nightly-repair-test.yml's build-and-benchmark job.
@@ -85,7 +87,7 @@ def repository_changes(repo, base, head):
     }
 
 
-def target_run(repo, nightly, run_id):
+def target_run(repo, nightly, run_id, any_branch=False):
     if run_id:
         if not run_id.isdigit():
             raise RepairRefused(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
@@ -95,14 +97,16 @@ def target_run(repo, nightly, run_id):
     else:
         if nightly["workflow"] not in report.workflow_files(repo):
             raise RepairRefused(f"{nightly['workflow']} does not exist yet.")
-        default_branch = report.api(f"repos/{repo}")["default_branch"]
-        endpoint = (
-            f"repos/{repo}/actions/workflows/{nightly['workflow']}/runs"
-            f"?per_page=1&status=completed&branch={quote(default_branch, safe='')}"
-        )
-        runs = report.api(endpoint)["workflow_runs"]
+        endpoint = f"repos/{repo}/actions/workflows/{nightly['workflow']}/runs?per_page={LATEST_RUNS}"
+        where = "on any branch"
+        if not any_branch:
+            default_branch = report.api(f"repos/{repo}")["default_branch"]
+            endpoint += f"&branch={quote(default_branch, safe='')}"
+            where = f"on {default_branch}"
+        # The API's status filter can miss completed runs, so the newest completed run is picked here.
+        runs = [run for run in report.api(endpoint)["workflow_runs"] if run["status"] == "completed"]
         if not runs:
-            raise RepairRefused(f"{nightly['name']} has no completed run on {default_branch}.")
+            raise RepairRefused(f"{nightly['name']} has no completed run {where} among its latest {LATEST_RUNS}.")
         run = runs[0]
     if run["status"] != "completed" or run["conclusion"] != "failure":
         raise RepairRefused(f"{nightly['name']} run {run['html_url']} is {run['status']}, {run['conclusion']}.")
@@ -169,12 +173,12 @@ def repair_issue(repo, branch):
     return None
 
 
-def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run=""):
+def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run="", any_branch=False, workflow_sha=""):
     nightly = nightly_named(name)
     attempt = attempt_number(attempt)
     if attempt > 1 and not run_id:
         raise RepairRefused(f"Attempt {attempt} needs the RUN_ID of the nightly run it repairs.")
-    run = target_run(repo, nightly, run_id)
+    run = target_run(repo, nightly, run_id, any_branch)
     branch = branch_name(name, run)
     taken = branch_taken(repo, branch)
     if attempt == 1 and taken:
@@ -204,6 +208,8 @@ def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run=""):
         "failure": failure,
         "changes_since_last_success": repository_changes(repo, previous and previous["head_sha"], run["head_sha"]),
         "branch": branch,
+        # push-repair-branch derives the same commit; later attempts build on the branch's head instead.
+        "base_commit": (run["head_sha"] if any_branch else workflow_sha or None) if attempt == 1 else None,
         "attempt": attempt,
         "max_attempts": MAX_ATTEMPTS,
         "previous_test": previous_test(repo, name, previous_run) if attempt > 1 else None,
@@ -226,6 +232,8 @@ def main():
             os.environ.get("GPU_CHECK", ""),
             os.environ.get("ATTEMPT", ""),
             os.environ.get("PREVIOUS_RUN", "").strip(),
+            os.environ.get("ANY_BRANCH") == "true",
+            os.environ.get("GITHUB_SHA", ""),
         )
     except RepairRefused as refusal:
         print(f"::error::Repair not attempted: {refusal}", file=sys.stderr)

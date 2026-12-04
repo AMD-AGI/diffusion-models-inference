@@ -228,13 +228,17 @@ with `git apply` in the Dockerfile that are outdated because xDiT has merged
 them.
 
 Start a workflow with `workflow_dispatch` and the ID of a failed nightly run,
-or without one to take the newest completed run of that nightly on the default
-branch. [The collector](.github/scripts/nightly-repair-context.py) stops the
+or without one to take the newest completed run among that nightly's latest 20:
+on the default branch for ROCm, and on any branch for xDiT, whose nightly also
+runs on other branches. [The collector](.github/scripts/nightly-repair-context.py) stops the
 workflow before the agent runs if the run is not a failed run of that nightly,
 or if its repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists.
 To start over on a run, delete its branch. Otherwise it gathers the run's jobs,
 logs and first error, the dependency version under test, and the repository
-changes since the last successful nightly.
+changes since the last successful nightly. The repair branch starts from the
+auto-repair run's own commit for ROCm, so repair a ROCm run on another branch
+from that branch, and from the failing run's commit for xDiT. The shared
+component's `any_branch` input selects the xDiT behaviour.
 
 The agent then does one of two things:
 
