@@ -202,7 +202,7 @@
     gemm_quantization: low=fp4,high=fp6
     memory_efficient_replicated_load: true
     attention_a2a: auto
-    attention_a2a_hadamard: preprocess #Auto would skip hadamard for int8, set it explcitly to force hadamard for int8 as well
+    attention_a2a_hadamard: preprocess # Auto would skip the Hadamard for int8; set it explicitly to force it for int8 as well
     attention_a2a_output: mori
 
 - name: wan2_2.quantgemm_quantattn.hopper
