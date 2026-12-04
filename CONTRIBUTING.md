@@ -181,11 +181,13 @@ cancelled runs are counted but not analysed, and in-progress runs are excluded.
   compared against the previous release branch and the previous successful run
   on the same branch. Missing results show `N/A` and failed ones `FAILED`.
 - **Nightlies** ([Nightly ROCm](.github/workflows/nightly-rocm.yml) and
-  [Nightly xDiT](.github/workflows/nightly-xdit.yml)): benchmarked models are
-  compared against the newest release, and the tested dependency version is
-  shown. A nightly run that built nothing because its dependency was unchanged
-  is listed as skipped and is not counted. Additional nightlies are added to
-  `NIGHTLIES` in [the collector](.github/scripts/daily-benchmark-report.py).
+  Nightly xDiT, the [xDiT Hardware Compat](.github/workflows/xdit-hardware-compat.yml)
+  runs that xDiT's CI requests with the benchmark flags `--tag nightly`):
+  benchmarked models are compared against the newest release, and the tested
+  dependency version is shown. Other xDiT Hardware Compat runs are not part of
+  the daily report. Additional nightlies are added to `NIGHTLIES` in
+  [the collector](.github/scripts/daily-benchmark-report.py), with a
+  `selector` when only some runs of their workflow are nightlies.
 - **Development branches**: same as nightlies. Nightly workflow runs on
   branches other than the default branch are reported here.
 
@@ -198,8 +200,9 @@ regressions.
 
 With the `run_id` input, the report covers only that workflow run, waiting up
 to 15 minutes for it to complete, and its summary is titled with the run
-number. The auto-repair tests use this to report on their build and benchmark
-jobs.
+number; an xDiT Hardware Compat run without `--tag nightly` is reported as a
+development run. The auto-repair tests use this to report on their build and
+benchmark jobs.
 
 The workflow requires organization-billed Copilot CLI access and GitHub Actions
 permissions to read run logs. Start it with `workflow_dispatch`. After changing
@@ -219,23 +222,32 @@ Two agentic workflows try to repair failed nightlies:
 [Nightly ROCm Auto-Repair](.github/workflows/nightly-rocm-auto-repair.md) for
 [Nightly ROCm](.github/workflows/nightly-rocm.yml), and
 [Nightly xDiT Auto-Repair](.github/workflows/nightly-xdit-auto-repair.md) for
-[Nightly xDiT](.github/workflows/nightly-xdit.yml). Both import
+Nightly xDiT, the [xDiT Hardware Compat](.github/workflows/xdit-hardware-compat.yml)
+runs with the benchmark flags `--tag nightly`. Both import
 [a shared component](.github/workflows/shared/nightly-auto-repair.md) with the
 common steps, tools and instructions; each workflow adds its network access and
 guidance on the nightly's usual failures. ROCm repairs usually concern the
-nightly deb packages, while xDiT repairs usually concern the patches applied
-with `git apply` in the Dockerfile that are outdated because xDiT has merged
-them.
+nightly deb packages. xDiT builds usually fail on patches applied with
+`git apply` in the Dockerfile that are outdated because xDiT has merged them,
+and xDiT benchmarks usually fail on new upstream code, which the agent
+reproduces on the GPUs.
 
 Start a workflow with `workflow_dispatch` and the ID of a failed nightly run,
-or without one to take the newest completed run among that nightly's latest 20:
-on the default branch for ROCm, and on any branch for xDiT, whose nightly also
-runs on other branches. [The collector](.github/scripts/nightly-repair-context.py) stops the
+or without one to take the newest completed nightly run among that workflow's
+latest 20 runs: on the default branch for ROCm, and on any branch for xDiT,
+whose compat runs are dispatched on the xDiT Poller's branch. The collector
+recognises an xDiT nightly by the `BENCHMARK_FLAGS` line in its
+"Prepare xDiT image tag" job log, as the daily report does.
+[The collector](.github/scripts/nightly-repair-context.py) stops the
 workflow before the agent runs if the run is not a failed run of that nightly,
 or if its repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists.
 To start over on a run, delete its branch. Otherwise it gathers the run's jobs,
 logs and first error, the dependency version under test, and the repository
-changes since the last successful nightly. The repair branch starts from the
+changes since the last successful nightly. For failed benchmarks it also
+extracts each failed experiment's logs (`stderr.txt`, `stdout.txt`, timings)
+from the run's `<run number>-benchmarks-<arch>` artifact. It also lists the
+models in the runner's Hugging Face cache and, for xDiT, names the images the
+run and the last successful nightly benchmarked. The repair branch starts from the
 auto-repair run's own commit for ROCm, so repair a ROCm run on another branch
 from that branch, and from the default branch's tip for xDiT. GitHub refused
 to let the workflow token push a branch started from an older commit of another
@@ -294,17 +306,26 @@ and checks the runner's GPUs and brr with
 `/dev/kfd` and `/dev/dri` as GPU jobs do and opens each node. Then the brr
 daemon must answer, report GPUs, and grant one shared GPU to a command that does
 no GPU work. A failed check is passed to the agent, which then skips the GPU
-tools. Otherwise the agent can run short checks with the `gpu-run`, `gpu-wait`,
-`gpu-cancel` and `gpu-status` tools, which queue a command in a container
-through [brr](brr/), one job at a time; any job still running is cancelled
-after the agent finishes.
+tools. Otherwise the agent can run GPU jobs with the `gpu-run`, `gpu-wait`,
+`gpu-cancel`, `gpu-status` and `gpu-files` tools, which queue a command in a
+container through [brr](brr/), one job at a time; any job still running is
+cancelled after the agent finishes. A job gets up to 8 GPUs (or none) for up to
+60 minutes, without network access. It sees the checkout read-only, the
+runner's Hugging Face cache read-only and offline at `/hf_cache`, and a
+writable `/out` whose files the agent reads with `gpu-files`, and it has the
+benchmark jobs' 128 GB of shared memory and no seccomp filter. A job with GPUs
+gets brr mounted in its container and runs its command under `brr run`, which
+grants the GPUs. Jobs left by earlier runs on the runner are removed before the
+agent starts.
 
 The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
 and issues in this repository, and comment on repair issues. Each run is capped
-at 1000 AI credits, and each workflow at 3000 per day. After editing a workflow
+at 1000 AI credits, and each workflow at 3000 per day. ROCm runs time out after
+60 minutes and xDiT runs after 180, because xDiT benchmark failures can need
+several hour-long GPU jobs. After editing a workflow
 or the shared component,
 regenerate the lock files with
 `gh aw compile nightly-rocm-auto-repair nightly-xdit-auto-repair` using gh-aw

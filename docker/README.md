@@ -98,16 +98,6 @@ require the runner's architecture tag, such as `gfx942` or `gfx950`.
 MIOpen tuning continues to use downstream workload files, independently of this
 benchmark config choice.
 
-### xDiT nightly
-
-[nightly-xdit.yml](../.github/workflows/nightly-xdit.yml) runs daily at 03:00
-UTC. It builds, tunes, and benchmarks (`--tag nightly`) the latest commit on
-the xDiT default branch, passed as `XDIT_COMMIT`, and builds the final image
-tagged `nightly-xdit-<first 12 characters of the commit>`. It reuses main's
-layer cache without exporting to it, so only the stages after
-`ARG XDIT_COMMIT` rebuild. A scheduled run builds nothing when the commit
-equals the one the last successful run resolved; manual runs always build.
-
 ### ROCm nightly packages
 
 `Dockerfile.ci` installs TheRock nightly debs from the

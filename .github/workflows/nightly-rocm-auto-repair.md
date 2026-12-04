@@ -1,9 +1,6 @@
 ---
 name: Nightly ROCm Auto-Repair
 on:
-  # TEMP: on push, repairs the latest Nightly ROCm run if it failed, so this can be tested before it is on main. Remove before merging.
-  push:
-    branches: [feature/agentic-run-analyzer-workflow]
   workflow_dispatch:
     inputs:
       run_id:

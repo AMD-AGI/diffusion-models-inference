@@ -7,8 +7,10 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -31,10 +33,17 @@ FAILED = ("failure", "timed_out", "action_required", "startup_failure")
 # `gh run view --log-failed` prefixes each line with the job and step; the job log API does not.
 LOG_PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d{2}-\d{2}T\S+Z ")
 BUILDKIT_FAILURE = re.compile(r"^(#\d+) ERROR: ")
-DIAGNOSTIC = re.compile(r"(?:^|[\s:])(?:fatal )?error:|^(?:#\d+ [\d.]+ )?(?:ERROR|Error):? |Traceback ")
+# .ci/run.py logs a failed benchmark experiment as "<date> <time> - ERROR: ...".
+DIAGNOSTIC = re.compile(r"(?:^|[\s:])(?:fatal )?error:|^(?:#\d+ [\d.]+ )?(?:ERROR|Error):? | - ERROR: |Traceback ")
 SHELL_ECHO = "\x1b[36;1m"
 LINES_BEFORE_ERROR = 30
 LINES_AFTER_ERROR = 120
+# Each benchmark job uploads <run number>-benchmarks-<arch>, a directory per experiment; only the
+# failed experiments' text logs are kept, not the images and videos.
+MAX_ARTIFACT_BYTES = 4 << 30
+LOG_SUFFIXES = (".txt", ".json", ".log", ".csv")
+MAX_LOG_BYTES = 64 << 20
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class RepairRefused(Exception):
@@ -42,8 +51,7 @@ class RepairRefused(Exception):
 
 
 def nightly_named(name):
-    workflow = f"nightly-{name}.yml"
-    nightly = next((nightly for nightly in report.NIGHTLIES if nightly["workflow"] == workflow), None)
+    nightly = next((nightly for nightly in report.NIGHTLIES if nightly["id"] == name), None)
     if not nightly:
         raise RepairRefused(f"Unknown nightly {name!r}.")
     return nightly
@@ -74,7 +82,9 @@ def first_error_excerpt(log):
 
 
 def repository_changes(repo, base, head):
-    if not base or base == head:
+    if not base:
+        return {"commits": [], "files": [], "note": "No earlier successful nightly run to compare with."}
+    if base == head:
         return {"commits": [], "files": [], "note": "The failing run used the same commit as the last success."}
     compare = report.api(f"repos/{repo}/compare/{base}...{head}")
     return {
@@ -92,7 +102,9 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
         if not run_id.isdigit():
             raise RepairRefused(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
         run = report.api(f"repos/{repo}/actions/runs/{run_id}")
-        if report.nightly_for(run) is not nightly:
+        if report.nightly_for(run) is not nightly or not report.is_nightly_run(
+            repo, nightly, report.jobs_for(repo, run["id"])
+        ):
             raise RepairRefused(f"Run {run_id} ({run['html_url']}) is not a {nightly['name']} run.")
     else:
         if nightly["workflow"] not in report.workflow_files(repo):
@@ -103,10 +115,15 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
             endpoint += f"&branch={quote(default_branch, safe='')}"
             where = f"on {default_branch}"
         # The API's status filter can miss completed runs, so the newest completed run is picked here.
-        runs = [run for run in report.api(endpoint)["workflow_runs"] if run["status"] == "completed"]
-        if not runs:
-            raise RepairRefused(f"{nightly['name']} has no completed run {where} among its latest {LATEST_RUNS}.")
-        run = runs[0]
+        runs = (run for run in report.api(endpoint)["workflow_runs"] if run["status"] == "completed")
+        run = next(
+            (run for run in runs if report.is_nightly_run(repo, nightly, report.jobs_for(repo, run["id"]))), None
+        )
+        if not run:
+            raise RepairRefused(
+                f"{nightly['name']} has no completed run {where} among the latest {LATEST_RUNS} "
+                f"{nightly['workflow']} runs."
+            )
     if run["status"] != "completed" or run["conclusion"] != "failure":
         raise RepairRefused(f"{nightly['name']} run {run['html_url']} is {run['status']}, {run['conclusion']}.")
     return run
@@ -120,14 +137,7 @@ def attempt_number(value):
     return int(value)
 
 
-def job_log(repo, job):
-    try:
-        return report.gh("api", f"repos/{repo}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
-    except subprocess.CalledProcessError:
-        return ""
-
-
-def previous_test(repo, name, run_id):
+def previous_test(repo, name, run_id, logs_dir):
     if not re.fullmatch(r"[0-9]+", run_id):
         raise RepairRefused(f"PREVIOUS_RUN must be a workflow run ID, got {run_id!r}.")
     run = report.api(f"repos/{repo}/actions/runs/{run_id}")
@@ -142,7 +152,7 @@ def previous_test(repo, name, run_id):
     if not failed:
         raise RepairRefused(f"Run {run['html_url']} has no failed repair test.")
     # Only the test's own logs: the run's other jobs can fail too, for example its report.
-    log = "\n".join(job_log(repo, job) for job in failed)
+    log = "\n".join(report.job_log(repo, job["id"]) for job in failed)
     return {
         "url": run["html_url"],
         "jobs": [
@@ -155,6 +165,7 @@ def previous_test(repo, name, run_id):
         ],
         "first_error_excerpt": first_error_excerpt(log),
         "log_excerpt": log[-report.LOG_EXCERPT_CHARS :],
+        "benchmark_logs": benchmark_logs(repo, run, failed_experiments(repo, failed), logs_dir),
     }
 
 
@@ -172,7 +183,92 @@ def repair_issue(repo, branch):
     return None
 
 
-def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run="", any_branch=False, workflow_sha=""):
+def benchmark_logs(repo, run, failed, logs_dir):
+    """Copy the failed experiments' logs out of the run's benchmark artifacts.
+
+    Returns {"<experiment> (<arch>)": [paths] or "<why there are none>"}, or None without failed experiments.
+    """
+    if not failed or logs_dir is None:
+        return None
+    try:
+        artifacts = report.api(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
+    except subprocess.CalledProcessError:
+        artifacts = None
+    found = {}
+    for arch in sorted({arch for arch, _ in failed}):
+        names = sorted(name for each, name in failed if each == arch)
+        artifact_name = f"{run['run_number']}-benchmarks-{arch}"
+        artifact = next((each for each in artifacts or () if each["name"] == artifact_name), None)
+        if artifacts is None:
+            problem = "The run's artifacts could not be listed."
+        elif not artifact:
+            problem = f"The run has no {artifact_name} artifact."
+        elif artifact["expired"]:
+            problem = f"{artifact_name} has expired."
+        elif artifact["size_in_bytes"] > MAX_ARTIFACT_BYTES:
+            problem = f"{artifact_name} is too large to download ({artifact['size_in_bytes']} bytes)."
+        else:
+            problem = None
+        if problem:
+            found.update({f"{name} ({arch})": problem for name in names})
+            continue
+        with tempfile.TemporaryDirectory() as download:
+            try:
+                report.gh("run", "download", str(run["id"]), "--repo", repo, "--name", artifact_name, "--dir", download)
+            except subprocess.CalledProcessError:
+                found.update({f"{name} ({arch})": f"{artifact_name} could not be downloaded." for name in names})
+                continue
+            for name in names:
+                source = Path(download, name)
+                logs = (
+                    sorted(
+                        entry
+                        for entry in source.iterdir()
+                        if entry.is_file()
+                        and not entry.is_symlink()
+                        and entry.name.endswith(LOG_SUFFIXES)
+                        and entry.stat().st_size <= MAX_LOG_BYTES
+                    )
+                    if SAFE_NAME.fullmatch(name) and source.is_dir() and not source.is_symlink()
+                    else []
+                )
+                target = logs_dir / f"run-{run['id']}" / arch / name
+                for log in logs:
+                    target.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(log, target / log.name)
+                found[f"{name} ({arch})"] = [str(target / log.name) for log in logs] or (
+                    f"{artifact_name} has no logs for this experiment."
+                )
+    return found
+
+
+def failed_experiments(repo, jobs):
+    # The (arch, experiment) pairs that failed in these benchmark jobs, as parse_benchmarks finds them in a run log.
+    failed = set()
+    for job in jobs:
+        if arch := report.ARCH.search(job["name"]):
+            for line in report.job_log(repo, job["id"]).splitlines():
+                if match := report.FAILED.search(line):
+                    failed.add((arch.group(1), match.group(1)))
+    return failed
+
+
+def cached_models(host_path):
+    # GPU jobs mount the runner's HuggingFace cache read-only at /hf_cache, as the benchmark jobs do.
+    if not host_path or not Path(host_path).is_dir():
+        return None
+    hub = Path(host_path) / "hub"
+    models = sorted(
+        entry.name.removeprefix("models--").replace("--", "/")
+        for entry in (hub.iterdir() if hub.is_dir() else ())
+        if entry.name.startswith("models--")
+    )
+    return {"path": "/hf_cache", "models": models}
+
+
+def collect(
+    repo, name, run_id="", gpu_check="", attempt="", previous_run="", any_branch=False, workflow_sha="", logs_dir=None
+):
     nightly = nightly_named(name)
     attempt = attempt_number(attempt)
     if attempt > 1 and not run_id:
@@ -202,6 +298,7 @@ def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run="", an
     )
     if error:
         failure["benchmark_log_error"] = error
+    failure["benchmark_logs"] = benchmark_logs(repo, run, current.failed if current else set(), logs_dir)
     base_commit = None
     if attempt == 1:
         # GitHub refused to let the workflow token push a branch started from an older commit of another branch,
@@ -222,9 +319,12 @@ def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run="", an
         "base_commit": base_commit,
         "attempt": attempt,
         "max_attempts": MAX_ATTEMPTS,
-        "previous_test": previous_test(repo, name, previous_run) if attempt > 1 else None,
+        "previous_test": previous_test(repo, name, previous_run, logs_dir) if attempt > 1 else None,
         "repair_issue": repair_issue(repo, branch) if attempt > 1 else None,
         "gpu_check": gpu_check or "skipped",
+        # The image the failed run benchmarked, when known; GPU jobs can run it.
+        "benchmark_image": report.benchmark_image(repo, jobs, nightly),
+        "hf_cache": cached_models(os.environ.get("HF_CACHE_HOST_PATH")),
         # Inputs for nightly-repair-test; without the dependency version a test would not reproduce the nightly.
         "test": {"git_branch": branch, "docker_build_args": f"{nightly['build_arg']}={version}"} if version else None,
     }
@@ -234,6 +334,12 @@ def main():
     repo = os.environ["GITHUB_REPOSITORY"]
     output = Path(os.environ.get("REPAIR_CONTEXT_DIR", "/tmp/gh-aw/agent"))
     output.mkdir(parents=True, exist_ok=True)
+    # The runner can keep /tmp between jobs, so an earlier run's logs are removed.
+    logs_dir = output / "benchmark-logs"
+    if logs_dir.is_symlink() or logs_dir.is_file():
+        logs_dir.unlink()
+    elif logs_dir.exists():
+        shutil.rmtree(logs_dir)
     try:
         context = collect(
             repo,
@@ -244,6 +350,7 @@ def main():
             os.environ.get("PREVIOUS_RUN", "").strip(),
             os.environ.get("ANY_BRANCH") == "true",
             os.environ.get("GITHUB_SHA", ""),
+            logs_dir,
         )
     except RepairRefused as refusal:
         print(f"::error::Repair not attempted: {refusal}", file=sys.stderr)

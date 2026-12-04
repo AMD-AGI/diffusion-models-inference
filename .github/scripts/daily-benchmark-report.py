@@ -17,9 +17,13 @@ from zoneinfo import ZoneInfo
 
 BUILD_WORKFLOW = "build-and-benchmark.yml"
 # version_job/version_pattern identify the dependency under test, and build_arg pins it in a
-# repair test. Nightlies whose workflow does not exist yet are left out of the daily report.
+# repair test. When a workflow also runs other requests, all selector patterns must match its
+# version job's log for a run to count as the nightly. image_pattern finds the benchmarked
+# image there. Nightlies whose workflow does not exist yet are left out of the daily report.
+# Job log lines start with a timestamp, and the xDiT patterns match a step's env listing.
 NIGHTLIES = (
     {
+        "id": "rocm",
         "name": "Nightly ROCm",
         "workflow": "nightly-rocm.yml",
         "framework": "xdit",
@@ -29,12 +33,18 @@ NIGHTLIES = (
         "build_arg": "ROCM_RELEASE_ID",
     },
     {
+        # xDiT's CI requests these runs through the xDiT Poller; its nightly benchmarks --tag nightly.
+        "id": "xdit",
         "name": "Nightly xDiT",
-        "workflow": "nightly-xdit.yml",
+        "workflow": "xdit-hardware-compat.yml",
         "framework": "xdit",
         "version_label": "xDiT commit",
-        "version_job": "Resolve latest xDiT commit",
-        "version_pattern": re.compile(r"Resolved xDiT commit: ([0-9a-f]{40})"),
+        "version_job": "Prepare xDiT image tag",
+        "version_pattern": re.compile(r"^\S+ +XDIT_SHA: ([0-9a-fA-F]{40})[ \t\r]*$", re.M),
+        "selector": (re.compile(r"^\S+ +BENCHMARK_FLAGS: --tag nightly[ \t\r]*$", re.M),),
+        "image_pattern": re.compile(r"^\S+ +IMAGE: (\S+)[ \t\r]*$", re.M),
+        # Build and Benchmark tunes and benchmarks the temporary image before the final build.
+        "image_suffix": "-temp",
         "build_arg": "XDIT_COMMIT",
     },
 )
@@ -116,13 +126,6 @@ def nightly_for(run):
     return next((nightly for nightly in NIGHTLIES if run.get("path", "").endswith(f"/{nightly['workflow']}")), None)
 
 
-def unchanged_nightly(run, jobs, nightly):
-    # A scheduled nightly whose dependency has not changed succeeds without building anything.
-    return run["conclusion"] == "success" and all(
-        job["conclusion"] == "skipped" for job in jobs if job["name"] != nightly["version_job"]
-    )
-
-
 def workflow_files(repo):
     pages = api_pages(f"repos/{repo}/actions/workflows?per_page=100")
     return {Path(workflow["path"]).name for page in pages for workflow in page["workflows"]}
@@ -192,16 +195,37 @@ def benchmarks_for(repo, run_id):
     return (None, error) if error else (parse_benchmarks(log), None)
 
 
-def dependency_version(repo, jobs, nightly):
-    job = next((job for job in jobs if job["name"] == nightly["version_job"]), None)
-    if not job:
-        return None
+@cache
+def job_log(repo, job_id):
     try:
-        log = gh("api", f"repos/{repo}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
+        return gh("api", f"repos/{repo}/actions/jobs/{job_id}/logs", "--allow-escape-sequences")
     except subprocess.CalledProcessError:
+        return ""
+
+
+def version_job_log(repo, jobs, nightly):
+    job = next((job for job in jobs if job["name"] == nightly["version_job"]), None)
+    return job_log(repo, job["id"]) if job else ""
+
+
+def is_nightly_run(repo, nightly, jobs):
+    selector = nightly.get("selector", ())
+    if not selector:
+        return True
+    log = version_job_log(repo, jobs, nightly)
+    return all(pattern.search(log) for pattern in selector)
+
+
+def dependency_version(repo, jobs, nightly):
+    match = nightly["version_pattern"].search(version_job_log(repo, jobs, nightly))
+    return match.group(1).lower() if match else None
+
+
+def benchmark_image(repo, jobs, nightly):
+    if "image_pattern" not in nightly:
         return None
-    match = nightly["version_pattern"].search(log)
-    return match.group(1) if match else None
+    match = nightly["image_pattern"].search(version_job_log(repo, jobs, nightly))
+    return match.group(1) + nightly.get("image_suffix", "") if match else None
 
 
 def benchmarked_baseline(repo, label, branch, fw, before=None):
@@ -323,7 +347,7 @@ def baseline_lines(baselines):
     return ["\n".join(lines)]
 
 
-STATUS_ICON = {"success": "✅", "cancelled": "⏹️", "skipped": "⏭️"}
+STATUS_ICON = {"success": "✅", "cancelled": "⏹️"}
 
 
 def outcome(run):
@@ -403,12 +427,11 @@ def classify(items, default_branch, nightlies):
     return release, [(nightly, nightly_runs[nightly["workflow"]]) for nightly in nightlies], development
 
 
-def run_heading(run, fw, extra="", conclusion=None):
-    conclusion = conclusion or run["conclusion"]
-    icon = STATUS_ICON.get(conclusion, "❌")
+def run_heading(run, fw, extra=""):
+    icon = STATUS_ICON.get(run["conclusion"], "❌")
     return (
         f"\n### {icon} [{md(run['head_branch'])} · {md(fw or 'unknown framework')} · run #{run['run_number']}]"
-        f"({run['html_url']}) — {md(conclusion)}{extra}"
+        f"({run['html_url']}) — {md(run['conclusion'])}{extra}"
     )
 
 
@@ -425,8 +448,12 @@ def main():
         if not run_id.isdigit():
             raise ValueError(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
         run = completed_run(repo, run_id)
-        items, in_progress = [(run, jobs_for(repo, run["id"]))], 0
-        nightlies = [nightly for nightly in NIGHTLIES if nightly is nightly_for(run)]
+        jobs = jobs_for(repo, run["id"])
+        items, in_progress = [(run, jobs)], 0
+        # A run of a nightly's workflow that is not the nightly itself is reported like a build run.
+        nightlies = [
+            nightly for nightly in NIGHTLIES if nightly is nightly_for(run) and is_nightly_run(repo, nightly, jobs)
+        ]
         report = [
             f"# Build and benchmark report - run #{run['run_number']}",
             f"[{md(run['display_title'])}]({run['html_url']}) on `{md(run['head_branch'])}` — {md(run['conclusion'])}.",
@@ -439,35 +466,22 @@ def main():
         items, in_progress = select_runs(repo, recent_runs(repo, BUILD_WORKFLOW, since), start, end)
         for nightly in nightlies:
             selected, pending = select_runs(repo, recent_runs(repo, nightly["workflow"], since), start, end)
-            items += selected
+            items += [(run, jobs) for run, jobs in selected if is_nightly_run(repo, nightly, jobs)]
             in_progress += pending
         report = [
             f"# Daily build and benchmark report - {day} (Europe/Helsinki)",
             f"Runs completed from {start.isoformat()} through {end.isoformat()} (exclusive).",
         ]
     release_runs, nightly_runs, dev_runs = classify(items, default_branch, nightlies)
-    unchanged = {
-        run["id"]
-        for nightly, selected in nightly_runs
-        for run, jobs in selected
-        if unchanged_nightly(run, jobs, nightly)
-    }
 
     if not run_id:
         report.extend(
             counts_table(
                 [("Release branches", [run for run, _ in release_runs])]
-                + [
-                    (nightly["name"], [run for run, _ in selected if run["id"] not in unchanged])
-                    for nightly, selected in nightly_runs
-                ]
+                + [(nightly["name"], [run for run, _ in selected]) for nightly, selected in nightly_runs]
                 + [("Development branches", [run for run, _ in dev_runs])]
             )
         )
-        if unchanged:
-            report.append(
-                f"{len(unchanged)} nightly run(s) found no dependency change and built nothing; they are not counted."
-            )
     if in_progress:
         report.append(f"{in_progress} run(s) still in progress are not included.")
     report.append(
@@ -520,12 +534,6 @@ def main():
                 version = dependency_version(repo, jobs, nightly)
                 extra["dependency"] = {"label": nightly["version_label"], "version": version}
                 heading = f" · {nightly['version_label']} `{md(version or 'unknown')}`"
-            if run["id"] in unchanged:
-                report.append(run_heading(run, fw, heading, "skipped"))
-                report.append(
-                    f"{nightly['version_label']} is unchanged since the last successful run; nothing was built."
-                )
-                continue
             report.append(run_heading(run, fw, heading))
             if run["conclusion"] == "cancelled":
                 report.append("Cancelled; not analysed.")
@@ -575,12 +583,13 @@ def last_nightly_success(repo, nightly, run):
     )
     for previous in candidates:
         jobs = jobs_for(repo, previous["id"])
-        if not unchanged_nightly(previous, jobs, nightly):
+        if is_nightly_run(repo, nightly, jobs):
             return {
                 "number": previous["run_number"],
                 "url": previous["html_url"],
                 "head_sha": previous["head_sha"],
                 "version": dependency_version(repo, jobs, nightly),
+                "image": benchmark_image(repo, jobs, nightly),
             }
     return None
 

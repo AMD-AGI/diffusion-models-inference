@@ -6,9 +6,6 @@ on:
         description: Report on this workflow run only, waiting for it to complete; empty reports the current day
         required: false
         type: string
-  # TEMP: lets the workflow run from this branch before it exists on main. Remove before merging.
-  push:
-    branches: [feature/agentic-run-analyzer-workflow]
 
 permissions:
   contents: read

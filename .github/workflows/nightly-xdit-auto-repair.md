@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'Failed Nightly xDiT run to repair, on any branch; leave empty for the latest completed run on any branch'
+        description: 'Failed Nightly xDiT run (an xDiT Hardware Compat run with --tag nightly) to repair, on any branch; leave empty for the latest completed one'
         required: false
         default: ''
       attempt:
@@ -44,7 +44,8 @@ sandbox:
 network:
   allowed:
     - python
-timeout-minutes: 60
+# Benchmark failures can need several GPU jobs of up to an hour each.
+timeout-minutes: 180
 max-ai-credits: 1000
 max-daily-ai-credits: 3000
 
@@ -52,26 +53,37 @@ imports:
   - uses: shared/nightly-auto-repair.md
     with:
       nightly: xdit
-      # Nightly xDiT is also dispatched on other branches; repairs start from the default branch either way.
+      # xDiT Hardware Compat runs can be dispatched on any branch and build the amd_ref xDiT's request names;
+      # repairs start from the default branch either way.
       any_branch: true
 ---
 
 ## Nightly xDiT
 
-Nightly xDiT builds this repository's images against the latest xDiT commit;
-the dependency version is that commit, passed to the build as `XDIT_COMMIT`.
-The image tags are in the failing run's log; use those, or the last successful
-run's, for GPU checks.
+Nightly xDiT is an xDiT Hardware Compat run (`xdit-hardware-compat.yml`) that
+xDiT's CI requests every night through the xDiT Poller with the benchmark flags
+`--tag nightly`. It builds this repository's images against the latest xDiT
+commit, then tunes and benchmarks them on gfx942 and gfx950 with this
+repository's benchmark configs. The dependency version is that commit, passed to
+the build as `XDIT_COMMIT`. A run fails either in the image build or in the
+benchmarks. `benchmark_image` is the image the run benchmarked; it exists only
+if the build succeeded. `failure.last_success.image` is the last successful
+nightly's image, and release images are `rocm/pytorch-xdit:vYY.MM` for the
+`release/vYY.MM` branches; both can serve as a known-good comparison on the
+GPUs, if their tags are still on Docker Hub.
 
-`docker/Dockerfile.ci` clones `https://github.com/xdit-project/xDiT`, resets it
-to `XDIT_COMMIT`, applies this repository's `patches/xfuser_*.patch` with
-`git apply` (the patches directory is bind-mounted, not copied), and installs
-it with pip. The most common failure is an outdated patch: `git apply` fails
-during the image build because upstream changed the patched code, and usually
-upstream has already made the same change. Read upstream xDiT through the
-GitHub tools, or with `curl -f` from `raw.githubusercontent.com` or the GitHub
-API compare endpoint, at the failing commit and at the last successful run's
-commit.
+Read upstream xDiT through the GitHub tools, or with `curl -f` from
+`raw.githubusercontent.com` or the GitHub API compare endpoint, at the failing
+commit and at the last successful run's commit.
+
+### Build failures
+
+`docker/Dockerfile.ci` clones `https://github.com/xdit-project/xDiT` to
+`/app/xDiT`, resets it to `XDIT_COMMIT`, applies this repository's
+`patches/xfuser_*.patch` with `git apply` (the patches directory is
+bind-mounted, not copied), and installs it with pip. The most common failure is
+an outdated patch: `git apply` fails during the image build because upstream
+changed the patched code, and usually upstream has already made the same change.
 
 For a patch that no longer applies:
 
@@ -91,6 +103,59 @@ For a patch that no longer applies:
    to the failing commit and keeps the same behaviour, and check it as in step
    3. Never drop a patch whose change upstream lacks.
 
-For other failures, such as dependency conflicts or API changes in xDiT,
+For other build failures, such as dependency conflicts or API changes in xDiT,
 compare upstream xDiT between the two commits and check the packages it now
 requires on PyPI.
+
+### Benchmark failures
+
+`.ci/run.py` runs each experiment in a fresh container and logs a failed one as
+`Experiment <name> failed to complete`, with the full `xdit` command it ran.
+`failed_benchmarks` lists them and `first_error_excerpt` shows the first.
+
+1. Find the error in the experiment's `stderr.txt` from `benchmark_logs`, for
+   example with `grep -n -E 'Traceback|Error|error:' <file> | head -50`, and
+   read the lines around it. Multi-GPU experiments print one traceback per
+   rank; find the first rank that failed and the frame in xDiT or this
+   repository where it did. Check `stdout.txt` and `timings.json` to see how
+   far the experiment got: a failure after the timings were recorded happened
+   during cleanup, not in the benchmark itself.
+2. Compare upstream xDiT between the last successful run's commit and the
+   failing one for the files in the traceback; without a successful run, use
+   the commit `docker/Dockerfile.ci` pins by default (`ARG XDIT_COMMIT`), which
+   this repository's own builds use. A new error is usually new upstream code.
+3. Reproduce it on the GPUs with `benchmark_image`, one experiment per job and
+   `gpus` set to the experiment's GPU count (shown in the excerpt's
+   `Experiment <i>/<n>: <name> (<k> GPU(s))` line). When its model is in
+   `hf_cache.models`, rerun the experiment as CI does, with this repository's
+   `benchmark_configs/xdit/` as copied into the image:
+
+   ```
+   cd /tmp && OMP_NUM_THREADS=16 python3 /app/.ci/run.py --name <experiment> \
+     --no-clear-model-cache --results-directory /out \
+     --csv-output-path /out/results.csv /app/.ci/benchmark_configs/*.yaml
+   ```
+
+   and read `/out/<experiment>/stderr.txt` with `gpu-files`. You
+   can also run the `xdit` command from the excerpt directly. Otherwise, or to
+   narrow the cause down, write a small reproducer of the failing code path,
+   for example a script that starts the same number of ranks with `torchrun`
+   and calls the failing xDiT function, or the failing operation on its own.
+   The tuned MIOpen database from CI is not available, so expect slower
+   convolutions than in CI, not different results. Check the GPU architecture
+   with `rocminfo | grep -m1 gfx` before comparing with a failure on another
+   one. Running the same job on a known-good image shows whether the failure
+   follows the xDiT change or the runner.
+4. Try candidate fixes the same way. Each container's file system is writable
+   and discarded after the job, so a job can apply a patch from the checkout to
+   `/app/xDiT` with `git -C /app/xDiT apply <checkout>/patches/<patch>` and then
+   rerun the reproducer or the experiment.
+
+Try every hypothesis the evidence supports; the GPU jobs are there to be used,
+always through `gpu-run`. A fix can be a patch to xDiT added as
+`patches/xfuser_*.patch` with its `git apply` line in `docker/Dockerfile.ci`,
+or a change to this repository's benchmark configs or code. For example, an
+operation that fails during the distributed environment's cleanup, such as a
+GPU allocation made after the device is torn down, can be patched in xDiT when
+the right behaviour is clear from upstream's code and history. If the cause is
+in xDiT, say so in the repair or diagnosis so that it can be reported upstream.
