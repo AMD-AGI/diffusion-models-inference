@@ -7,10 +7,19 @@ on:
         description: 'Failed Nightly xDiT run to repair; leave empty for the latest completed run on the default branch'
         required: false
         default: ''
+      attempt:
+        description: 'Repair attempt; 1 starts a new repair branch. nightly-repair-test.yml sets later attempts.'
+        required: false
+        default: '1'
+      previous_run:
+        description: 'For attempt 2 or later, the auto-repair run whose repair test failed'
+        required: false
+        default: ''
 
 permissions:
   contents: read
   actions: read
+  issues: read
   copilot-requests: write
 
 concurrency:

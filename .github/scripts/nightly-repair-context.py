@@ -20,8 +20,14 @@ spec.loader.exec_module(report)
 
 MAX_COMMITS = 50
 MAX_FILES = 200
+# nightly-repair-test.yml starts no attempt beyond this; keep its MAX_ATTEMPTS equal.
+MAX_ATTEMPTS = 3
+# The name of nightly-repair-test.yml's build-and-benchmark job.
+TEST_JOB = "Build and benchmark repair"
+FAILED = ("failure", "timed_out", "action_required", "startup_failure")
 # The log tail of a failed image build is mostly fallout, so the context also carries the first error with surroundings.
-LOG_PREFIX = re.compile(r"^[^\t]*\t[^\t]*\t\S+Z ")
+# `gh run view --log-failed` prefixes each line with the job and step; the job log API does not.
+LOG_PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d{2}-\d{2}T\S+Z ")
 BUILDKIT_FAILURE = re.compile(r"^(#\d+) ERROR: ")
 DIAGNOSTIC = re.compile(r"(?:^|[\s:])(?:fatal )?error:|^(?:#\d+ [\d.]+ )?(?:ERROR|Error):? |Traceback ")
 SHELL_ECHO = "\x1b[36;1m"
@@ -103,12 +109,78 @@ def target_run(repo, nightly, run_id):
     return run
 
 
-def collect(repo, name, run_id="", gpu_check=""):
+def attempt_number(value):
+    value = value or "1"
+    # The same form as the push-repair-branch and nightly-repair-test.yml checks.
+    if not re.fullmatch(r"[1-9][0-9]*", value) or int(value) > MAX_ATTEMPTS:
+        raise RepairRefused(f"ATTEMPT must be 1 to {MAX_ATTEMPTS}, got {value!r}.")
+    return int(value)
+
+
+def job_log(repo, job):
+    try:
+        return report.gh("api", f"repos/{repo}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
+    except subprocess.CalledProcessError:
+        return ""
+
+
+def previous_test(repo, name, run_id):
+    if not re.fullmatch(r"[0-9]+", run_id):
+        raise RepairRefused(f"PREVIOUS_RUN must be a workflow run ID, got {run_id!r}.")
+    run = report.api(f"repos/{repo}/actions/runs/{run_id}")
+    workflow = f".github/workflows/nightly-{name}-auto-repair.lock.yml"
+    if run["path"] != workflow:
+        raise RepairRefused(f"Run {run_id} ({run['html_url']}) is not a {workflow} run.")
+    failed = [
+        job
+        for job in report.jobs_for(repo, run["id"])
+        if f" / {TEST_JOB} / " in job["name"] and job["conclusion"] in FAILED
+    ]
+    if not failed:
+        raise RepairRefused(f"Run {run['html_url']} has no failed repair test.")
+    # Only the test's own logs: the run's other jobs can fail too, for example its report.
+    log = "\n".join(job_log(repo, job) for job in failed)
+    return {
+        "url": run["html_url"],
+        "jobs": [
+            {
+                "name": job["name"],
+                "conclusion": job["conclusion"],
+                "steps": [step["name"] for step in job.get("steps", []) if step["conclusion"] == "failure"],
+            }
+            for job in failed
+        ],
+        "first_error_excerpt": first_error_excerpt(log),
+        "log_excerpt": log[-report.LOG_EXCERPT_CHARS :],
+    }
+
+
+def repair_issue(repo, branch):
+    # push-repair-branch ends every repair issue with this branch link.
+    needle = f"Branch [`{branch}`]("
+    issues = report.api(f"repos/{repo}/issues?labels=auto-repair&state=all&per_page=100")
+    for issue in issues:
+        if (
+            "pull_request" not in issue
+            and issue["title"].startswith("[auto-repair] ")
+            and needle in (issue["body"] or "")
+        ):
+            return {"number": issue["number"], "url": issue["html_url"]}
+    return None
+
+
+def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run=""):
     nightly = nightly_named(name)
+    attempt = attempt_number(attempt)
+    if attempt > 1 and not run_id:
+        raise RepairRefused(f"Attempt {attempt} needs the RUN_ID of the nightly run it repairs.")
     run = target_run(repo, nightly, run_id)
     branch = branch_name(name, run)
-    if branch_taken(repo, branch):
+    taken = branch_taken(repo, branch)
+    if attempt == 1 and taken:
         raise RepairRefused(f"Run {run['id']} already has a repair attempt on {branch}; delete it to retry.")
+    if attempt > 1 and not taken:
+        raise RepairRefused(f"Attempt {attempt} continues {branch}, which does not exist.")
 
     jobs = report.jobs_for(repo, run["id"])
     current, error = report.benchmarks_for(repo, run["id"])
@@ -132,6 +204,10 @@ def collect(repo, name, run_id="", gpu_check=""):
         "failure": failure,
         "changes_since_last_success": repository_changes(repo, previous and previous["head_sha"], run["head_sha"]),
         "branch": branch,
+        "attempt": attempt,
+        "max_attempts": MAX_ATTEMPTS,
+        "previous_test": previous_test(repo, name, previous_run) if attempt > 1 else None,
+        "repair_issue": repair_issue(repo, branch) if attempt > 1 else None,
         "gpu_check": gpu_check or "skipped",
         # Inputs for nightly-repair-test; without the dependency version a test would not reproduce the nightly.
         "test": {"git_branch": branch, "docker_build_args": f"{nightly['build_arg']}={version}"} if version else None,
@@ -148,12 +224,17 @@ def main():
             os.environ["NIGHTLY"],
             os.environ.get("RUN_ID", "").strip(),
             os.environ.get("GPU_CHECK", ""),
+            os.environ.get("ATTEMPT", ""),
+            os.environ.get("PREVIOUS_RUN", "").strip(),
         )
     except RepairRefused as refusal:
         print(f"::error::Repair not attempted: {refusal}", file=sys.stderr)
         sys.exit(1)
     (output / "repair-context.json").write_text(json.dumps(context, indent=2))
-    print(f"Repair context for {context['failure']['url']} written; fix branch {context['branch']}.")
+    print(
+        f"Repair context for {context['failure']['url']} written; "
+        f"attempt {context['attempt']} of {MAX_ATTEMPTS} on {context['branch']}."
+    )
 
 
 if __name__ == "__main__":

@@ -50,9 +50,6 @@
 
 name: "Build and benchmark failure triage"
 on:
-  push:
-    branches:
-      - feature/agentic-run-analyzer-workflow
   workflow_dispatch:
     inputs:
       aw_context:

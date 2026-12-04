@@ -4,6 +4,8 @@
 # Tests a nightly auto-repair branch: the nightly build on gfx950 with tuning and
 # benchmarks but no final image, then requests a benchmark report for the run.
 # The auto-repair workflows call this through their nightly_repair_test safe output.
+# When the test fails, it starts the next repair attempt, up to MAX_ATTEMPTS, and
+# records each outcome on the repair issue.
 name: Nightly Repair Test
 
 on:
@@ -55,20 +57,36 @@ jobs:
             exit 1
           fi
 
-      # The branch is pushed by a job that runs in parallel with this workflow.
-      - name: Wait for repair branch
+      # push_repair_branch runs in parallel with this workflow; github.run_id is the
+      # calling auto-repair run. From the second attempt on the branch exists already,
+      # so wait for the job rather than the branch.
+      - name: Wait for the repair push
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ inputs.git_branch }}
         run: |
           for _ in $(seq 40); do
-            if gh api "repos/$GITHUB_REPOSITORY/branches/${BRANCH//\//%2F}" --silent 2>/dev/null; then
-              echo "Found $BRANCH."
-              exit 0
-            fi
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq 'first(.jobs[] | select(.name == "push_repair_branch") | "\(.status) \(.conclusion)")' 2>/dev/null || true)
+            case "$job" in
+              "completed success")
+                echo "push_repair_branch pushed $BRANCH."
+                exit 0 ;;
+              # A re-test after a transient failure pushes nothing.
+              "completed skipped")
+                if gh api "repos/$GITHUB_REPOSITORY/branches/${BRANCH//\//%2F}" --silent 2>/dev/null; then
+                  echo "Nothing was pushed; testing $BRANCH as it is."
+                  exit 0
+                fi
+                echo "::error::Nothing was pushed and $BRANCH does not exist."
+                exit 1 ;;
+              "completed "*)
+                echo "::error::push_repair_branch ended as ${job#completed }."
+                exit 1 ;;
+            esac
             sleep 15
           done
-          echo "::error::$BRANCH was not pushed within 10 minutes."
+          echo "::error::push_repair_branch did not finish within 10 minutes."
           exit 1
 
   test:
@@ -120,4 +138,65 @@ jobs:
         run: |
           if ! gh workflow run daily-benchmark-report.lock.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f run_id="$RUN_ID"; then
             echo "::warning::Could not request the benchmark report for run $RUN_ID."
+          fi
+
+  # A failed test starts the next attempt of the auto-repair workflow, which waits
+  # for this run to finish (its concurrency group queues runs) and gets this run's
+  # test failure as previous_run.
+  conclude:
+    name: Conclude repair attempt
+    needs: [prepare, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      issues: write
+    steps:
+      - name: Start the next attempt or conclude
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # nightly-repair-context.py refuses attempts beyond this; keep its MAX_ATTEMPTS equal.
+          MAX_ATTEMPTS: 3
+          BRANCH: ${{ inputs.git_branch }}
+          REF: ${{ github.ref_name }}
+          # The calling run's dispatch input, set by a maintainer or by this job, never by the agent.
+          ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
+          PREPARE: ${{ needs.prepare.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Not an attempt number: $ATTEMPT"
+            exit 1
+          fi
+          nightly=${BRANCH#auto-repair/}
+          nightly=${nightly%-run-*}
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          next=$((ATTEMPT + 1))
+          if [ "$PREPARE" != success ]; then
+            message="⚠️ Attempt $ATTEMPT was not tested because its push failed ([run]($run_url)). The repair stops here."
+          elif [ "$TEST" = success ]; then
+            message="✅ Attempt $ATTEMPT passed its repair test ([run]($run_url)). \`$BRANCH\` is ready for review."
+          elif [ "$TEST" != failure ]; then
+            message="⚠️ The repair test of attempt $ATTEMPT ended as $TEST ([run]($run_url)). The repair stops here."
+          elif [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            message="❌ The repair test of attempt $ATTEMPT, the last of $MAX_ATTEMPTS, failed ([run]($run_url)). The repair needs a person."
+          elif gh workflow run "nightly-$nightly-auto-repair.lock.yml" --ref "$REF" \
+            -f run_id="${BRANCH##*-run-}" -f attempt="$next" -f previous_run="$GITHUB_RUN_ID"; then
+            message="❌ The repair test of attempt $ATTEMPT failed ([run]($run_url)). Started attempt $next of $MAX_ATTEMPTS."
+          else
+            message="❌ The repair test of attempt $ATTEMPT failed ([run]($run_url)), and attempt $next could not be started."
+          fi
+          echo "$message"
+
+          # push_repair_branch ends every repair issue with this branch link.
+          issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
+            jq -r --arg needle "Branch [\`$BRANCH\`](" \
+              'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$message"
+          else
+            echo "::warning::No repair issue links $BRANCH."
           fi

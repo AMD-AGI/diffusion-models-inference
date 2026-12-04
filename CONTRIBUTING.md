@@ -232,16 +232,17 @@ or without one to take the newest completed run of that nightly on the default
 branch. [The collector](.github/scripts/nightly-repair-context.py) stops the
 workflow before the agent runs if the run is not a failed run of that nightly,
 or if its repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists.
-Each failed run gets one attempt; delete the branch to retry. Otherwise it
-gathers the run's jobs, logs and first error, the dependency version under test,
-and the repository changes since the last successful nightly.
+To start over on a run, delete its branch. Otherwise it gathers the run's jobs,
+logs and first error, the dependency version under test, and the repository
+changes since the last successful nightly.
 
 The agent then does one of two things:
 
 - **Repair**: it writes its change as a patch. A separate job pushes the patch as
   one commit to the repair branch and opens an issue labelled `auto-repair`
   describing the change and linking the branch. No pull request is created.
-  Patches that change nothing or touch `.github/` are refused. When the
+  Nothing is pushed unless threat detection concludes `success`, and patches
+  that change nothing or touch `.github/` are refused. When the
   dependency version is known, the agent also starts
   [Nightly Repair Test](.github/workflows/nightly-repair-test.yml) through
   `call-workflow`. It runs Build and Benchmark on the branch with the nightly's
@@ -256,6 +257,27 @@ The agent then does one of two things:
   around from this repository, fixes that need `.github/` changes, or causes it
   cannot identify, it opens an `[auto-repair diagnosis]` issue with the evidence,
   hypotheses and next steps. Blocked investigations are reported as incomplete.
+
+A build stops at its first failing step, so a working fix can uncover the next
+failure. A repair therefore takes up to three attempts. When a repair test
+fails, Nightly Repair Test dispatches the auto-repair workflow again with
+`attempt` set to the next number and `previous_run` set to the failed run; the
+new run waits for the current one to finish. The collector then adds the failed
+test's jobs and first error, and the agent works on the repair branch's head.
+It can revise the earlier fix, add a fix for the new error, or re-run the test
+without a change after a transient failure. Each new fix is a new commit on the
+same branch, described in a comment on the repair issue; a diagnosis without a
+fix is also a comment, and ends the repair. Nightly Repair Test comments on the
+issue after every test: passed, next attempt started, or stopped after the last
+attempt or an unexpected result. The limit is `MAX_ATTEMPTS` in both the
+collector and Nightly Repair Test; keep them equal. To continue a repair by
+hand, dispatch with `run_id`, the next `attempt` and a `previous_run` whose
+repair test failed. A run that stops before its agent starts, for example
+because the collector refuses it, does not comment on the issue.
+
+Threat detection runs Copilot with its working directory set to the staged
+detection inputs, because on `arc-dind` runners its default directories do not
+include them ([github/gh-aw#66926](https://github.com/github/gh-aw/issues/66926)).
 
 The test build runs code from the repair branch with the Docker Hub and
 Hugging Face secrets, so review repair issues before trusting their results.
@@ -274,8 +296,9 @@ The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
-and issues in this repository. Each run is capped at 1000 AI credits, and each
-workflow at 3000 per day. After editing a workflow or the shared component,
+and issues in this repository, and comment on repair issues. Each run is capped
+at 1000 AI credits, and each workflow at 3000 per day. After editing a workflow
+or the shared component,
 regenerate the lock files with
 `gh aw compile nightly-rocm-auto-repair nightly-xdit-auto-repair` using gh-aw
 v1.2.1, and commit the Markdown and lock files. Run the collector's focused
