@@ -87,7 +87,7 @@ def repository_changes(repo, base, head):
     }
 
 
-def target_run(repo, nightly, run_id, any_branch=False):
+def target_run(repo, nightly, run_id, default_branch, any_branch=False):
     if run_id:
         if not run_id.isdigit():
             raise RepairRefused(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
@@ -100,7 +100,6 @@ def target_run(repo, nightly, run_id, any_branch=False):
         endpoint = f"repos/{repo}/actions/workflows/{nightly['workflow']}/runs?per_page={LATEST_RUNS}"
         where = "on any branch"
         if not any_branch:
-            default_branch = report.api(f"repos/{repo}")["default_branch"]
             endpoint += f"&branch={quote(default_branch, safe='')}"
             where = f"on {default_branch}"
         # The API's status filter can miss completed runs, so the newest completed run is picked here.
@@ -178,7 +177,8 @@ def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run="", an
     attempt = attempt_number(attempt)
     if attempt > 1 and not run_id:
         raise RepairRefused(f"Attempt {attempt} needs the RUN_ID of the nightly run it repairs.")
-    run = target_run(repo, nightly, run_id, any_branch)
+    default_branch = report.api(f"repos/{repo}")["default_branch"]
+    run = target_run(repo, nightly, run_id, default_branch, any_branch)
     branch = branch_name(name, run)
     taken = branch_taken(repo, branch)
     if attempt == 1 and taken:
@@ -202,14 +202,24 @@ def collect(repo, name, run_id="", gpu_check="", attempt="", previous_run="", an
     )
     if error:
         failure["benchmark_log_error"] = error
+    base_commit = None
+    if attempt == 1:
+        # GitHub refused to let the workflow token push a branch started from an older commit of another branch,
+        # treating its .github/workflows/ differences from that branch as workflow changes. So a run from any branch
+        # is repaired on the default branch's tip; push-repair-branch uses the same commit: this workflow's, or the
+        # default branch's tip at that time.
+        base_commit = (
+            report.api(f"repos/{repo}/branches/{quote(default_branch, safe='')}")["commit"]["sha"]
+            if any_branch
+            else workflow_sha or None
+        )
     log, _ = report.log_for(repo, run["id"], failed=True)
     failure["first_error_excerpt"] = first_error_excerpt(log)
     return {
         "failure": failure,
         "changes_since_last_success": repository_changes(repo, previous and previous["head_sha"], run["head_sha"]),
         "branch": branch,
-        # push-repair-branch derives the same commit; later attempts build on the branch's head instead.
-        "base_commit": (run["head_sha"] if any_branch else workflow_sha or None) if attempt == 1 else None,
+        "base_commit": base_commit,
         "attempt": attempt,
         "max_attempts": MAX_ATTEMPTS,
         "previous_test": previous_test(repo, name, previous_run) if attempt > 1 else None,

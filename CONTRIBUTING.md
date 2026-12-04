@@ -237,7 +237,10 @@ To start over on a run, delete its branch. Otherwise it gathers the run's jobs,
 logs and first error, the dependency version under test, and the repository
 changes since the last successful nightly. The repair branch starts from the
 auto-repair run's own commit for ROCm, so repair a ROCm run on another branch
-from that branch, and from the failing run's commit for xDiT. The shared
+from that branch, and from the default branch's tip for xDiT. GitHub refused
+to let the workflow token push a branch started from an older commit of another
+branch, treating its `.github/workflows/` differences from that branch as
+workflow changes, which need the `workflows` permission. The shared
 component's `any_branch` input selects the xDiT behaviour.
 
 The agent then does one of two things:

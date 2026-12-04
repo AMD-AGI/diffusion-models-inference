@@ -1,9 +1,6 @@
 ---
 name: Nightly xDiT Auto-Repair
 on:
-  # TEMP: on push, repairs the latest Nightly xDiT run if it failed, so this can be tested before it is on main. Remove before merging.
-  push:
-    branches: [feature/agentic-run-analyzer-workflow]
   workflow_dispatch:
     inputs:
       run_id:
@@ -55,7 +52,7 @@ imports:
   - uses: shared/nightly-auto-repair.md
     with:
       nightly: xdit
-      # Nightly xDiT is also dispatched on other branches; repair those runs from their own commit.
+      # Nightly xDiT is also dispatched on other branches; repairs start from the default branch either way.
       any_branch: true
 ---
 

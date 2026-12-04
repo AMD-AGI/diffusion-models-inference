@@ -12,7 +12,7 @@ import-schema:
     default: false
     description: >-
       Without a run_id, take the nightly's newest completed run on any branch instead of the
-      default branch, and start the first attempt from the failing run's commit instead of
+      default branch, and start the first attempt from the default branch's tip instead of
       this workflow's commit
 
 network:
@@ -151,14 +151,10 @@ safe-outputs:
             case "$rc:$ATTEMPT" in
               0:1) fail "$branch already exists." ;;
               2:1) if [ "$ANY_BRANCH" = true ]; then
-                     # The collector's base_commit, looked up again: the agent's context is not trusted here.
-                     nightly_run=${branch##*-run-}
-                     base=$(gh api "repos/$GH_REPO/actions/runs/$nightly_run" \
-                       --jq "select(.path == \".github/workflows/nightly-${NIGHTLY}.yml\") | .head_sha") ||
-                       fail "Could not look up run $nightly_run."
-                     [[ "$base" =~ ^[0-9a-f]{40}$ ]] || fail "Run $nightly_run is not a nightly-${NIGHTLY}.yml run."
-                     git_auth fetch -q --no-tags --depth=1 origin "$base"
+                     # The default branch's tip, as in the collector: origin's HEAD is the default branch.
+                     git_auth fetch -q --no-tags --depth=1 origin HEAD
                      git checkout -q FETCH_HEAD
+                     base=$(git rev-parse HEAD)
                    fi ;;
               0:*) git_auth fetch -q --no-tags --depth=1 origin "refs/heads/$branch"
                    git checkout -q FETCH_HEAD ;;
@@ -167,7 +163,8 @@ safe-outputs:
             esac
 
             # The agent made the patch on this commit: base_commit on the first attempt, the branch's head later.
-            git apply --index "$patch"
+            # The default branch can move while the agent runs; a patch that no longer applies is refused.
+            git apply --index "$patch" || fail "The patch does not apply to $(git rev-parse HEAD)."
             mapfile -d '' -t files < <(git diff --cached --name-only --no-renames -z)
             [ "${#files[@]}" -gt 0 ] || fail "The patch changes nothing."
             for file in "${files[@]}"; do
@@ -239,7 +236,7 @@ pre-agent-steps:
       PREVIOUS_RUN: ${{ inputs.previous_run }}
       GPU_CHECK: ${{ steps.brr-check.outcome }}
     run: python3 .github/scripts/nightly-repair-context.py
-  # With any_branch, the first attempt works on the failing run's commit rather than this workflow's.
+  # With any_branch, the first attempt works on the default branch's tip rather than this workflow's commit.
   - name: Check out the repair's base commit
     if: ${{ inputs.attempt == '' || inputs.attempt == '1' }}
     env:
