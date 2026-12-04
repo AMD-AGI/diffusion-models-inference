@@ -1,0 +1,21 @@
+diff --git a/xfuser/core/distributed/parallel_state.py b/xfuser/core/distributed/parallel_state.py
+--- a/xfuser/core/distributed/parallel_state.py
++++ b/xfuser/core/distributed/parallel_state.py
+@@ -695,9 +695,15 @@
+         return
+     try:
+         buffer = torch.zeros(_L2_EVICT_BYTES // 4, dtype=torch.int32, device="cuda")
+     except torch.cuda.OutOfMemoryError:
+         logger.warning("No device memory to evict the L2 caches after the communicators were destroyed")
+         return
+-    buffer.add_(1)
+-    torch.cuda.synchronize()
++    except RuntimeError as e:
++        logger.warning(f"Could not evict the L2 caches after the communicators were destroyed: {e}")
++        return
++    try:
++        buffer.add_(1)
++        torch.cuda.synchronize()
++    except RuntimeError as e:
++        logger.warning(f"Could not evict the L2 caches after the communicators were destroyed: {e}")
+     del buffer
