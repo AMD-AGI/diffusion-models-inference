@@ -43,8 +43,10 @@
     enable_slicing: true
     use_torch_compile: true
     attention_backend: aiter_bf16
+    mha_v4_kv_splits: auto
     use_parallel_vae: true
     memory_efficient_replicated_load: true
+    ulysses_a2a: sdma
 
 - name: hunyuanvideo_1_5.default.hopper
   tags: [lucid, hopper, h100, h200]

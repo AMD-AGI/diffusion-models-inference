@@ -15,7 +15,8 @@
     use_torch_compile: true
     guidance_scale: 4.0
     num_iterations: 25
-    attention_backend: aiter
+    attention_backend: aiter_bf16
+    mha_v4_kv_splits: auto
     memory_efficient_replicated_load: true
 
 - name: z_image.default.hopper

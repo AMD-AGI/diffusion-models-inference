@@ -197,12 +197,12 @@
     use_torch_compile: true
     use_hybrid_attn_schedule: true
     hybrid_attn_low_precision_backend: aiter_mxfp4
-    hybrid_attn_high_precision_backend: aiter_mxfp6
+    hybrid_attn_high_precision_backend: aiter_i8fp8
     cross_attention_backend: aiter_bf16
     gemm_quantization: low=fp4,high=fp6
     memory_efficient_replicated_load: true
     attention_a2a: auto
-    attention_a2a_hadamard: auto
+    attention_a2a_hadamard: preprocess #Auto would skip hadamard for int8, set it explcitly to force hadamard for int8 as well
     attention_a2a_output: mori
 
 - name: wan2_2.quantgemm_quantattn.hopper
@@ -280,7 +280,7 @@
     num_inference_steps: 40
     use_torch_compile: true
     use_hybrid_attn_schedule: true
-    hybrid_attn_high_precision_backend: aiter_mxfp6_sol
+    hybrid_attn_high_precision_backend: aiter_i8fp8_sol
     hybrid_attn_low_precision_backend: aiter_mxfp4_sol
     cross_attention_backend: aiter_bf16
     gemm_quantization: low=fp4,high=fp6
