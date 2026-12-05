@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 - name: qwen_image_edit.default
-  tags: [release, lucid, mad, instinct, gfx942]
+  tags: [release, instinct, gfx942]
   model: Qwen/Qwen-Image-Edit
   runner: xdit
   args:
@@ -22,7 +22,7 @@
     use_parallel_vae: true
 
 - name: qwen_image_edit.default.gfx950
-  tags: [release, lucid, mad, instinct, gfx950]
+  tags: [release, instinct, gfx950]
   model: Qwen/Qwen-Image-Edit
   runner: xdit
   args:
@@ -43,7 +43,7 @@
     use_parallel_vae: true
 
 - name: qwen_image_edit.default.hopper
-  tags: [lucid, hopper, h100, h200]
+  tags: [hopper, h100, h200]
   model: Qwen/Qwen-Image-Edit
   runner: xdit
   args:
@@ -63,7 +63,7 @@
     use_parallel_vae: true
 
 - name: qwen_image_edit.default.blackwell
-  tags: [lucid, blackwell, b200, b300]
+  tags: [blackwell, b200, b300]
   model: Qwen/Qwen-Image-Edit
   runner: xdit
   args:
