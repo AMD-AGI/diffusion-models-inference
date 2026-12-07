@@ -18,7 +18,12 @@
     guidance_scale: 4.0
     warmup_calls: 2
     num_iterations: 25
-    attention_backend: FLASH_ATTN
+    diffusion_attention_config:
+      default:
+        backend: AITER_QUANT_ATTN
+        aiter_quant:
+          format: bf16
+          kv_splits: auto
 
 - name: z_image.default.hopper
   tags: [hopper, h200, lucid]

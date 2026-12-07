@@ -25,7 +25,12 @@
     trust_remote_code: true
     warmup_calls: 1
     num_iterations: 5
-    attention_backend: FLASH_ATTN
+    diffusion_attention_config:
+      default:
+        backend: AITER_QUANT_ATTN
+        aiter_quant:
+          format: bf16
+          kv_splits: auto
 
 - name: minimax_h3.default.hopper
   tags: [lucid, hopper, h200]
