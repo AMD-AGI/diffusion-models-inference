@@ -457,11 +457,9 @@ RUN --mount=type=bind,from=build_pyav,source=/wheel,target=/pyav-wheel \
     python -c "import av; assert 'libx264' not in av.codecs_available and 'libopenh264' in av.codecs_available, av.codecs_available"
 # install xfuser
 WORKDIR /app
-RUN --mount=type=bind,source=patches,target=/patches \
-    git clone https://github.com/xdit-project/xDiT.git && \
+RUN git clone https://github.com/xdit-project/xDiT.git && \
     cd xDiT && \
     git reset --hard ${XDIT_COMMIT} && \
-    git apply /patches/xfuser_ltx25_disable_gc_during_inference.patch && \
     { pip freeze | grep numpy; echo "av==${PYAV_VERSION}"; } > constraints.txt && \
     pip install -c constraints.txt -e .
 # rocprofiler-compute ships with rocm_devel.
