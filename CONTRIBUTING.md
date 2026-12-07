@@ -294,6 +294,37 @@ hand, dispatch with `run_id`, the next `attempt` and a `previous_run` whose
 repair test failed. A run that stops before its agent starts, for example
 because the collector refuses it, does not comment on the issue.
 
+Fixes to xDiT's own code are also offered to
+[xdit-project/xDiT](https://github.com/xdit-project/xDiT). For these, the
+agent adds a new standalone patch `patches/xfuser_<name>.patch` that holds
+the fix and a regression test under xDiT's `tests/`, runs the tests on the
+GPUs, and passes the patch, a pull request title and a body following
+xDiT's template to Nightly Repair Test as `upstream_patch`, `upstream_title`
+and `upstream_body`. When the test passes, its `upstream` job:
+
+1. Applies the patch to the tested `XDIT_COMMIT`.
+2. Pushes it as one commit to the branch `amd-auto-repair/run-<run id>` in xDiT.
+3. Opens a draft pull request against xDiT's default branch.
+4. Comments `/ci-rocm run_tests=true` on it. That comment runs xDiT Hardware
+   Compat, with xDiT's tests, on the pull request's head.
+5. Links the pull request on the repair issue.
+
+The job refuses a patch that is already on this repository's default branch,
+and a patch that changes anything outside `xfuser/` and `tests/`. A re-run
+reuses the branch and pull request if the change is the same.
+
+The pull request, its commit and its comments are authored by the owner of
+the `XDIT_UPSTREAM_TOKEN` secret. This must be a fine-grained token with:
+
+- resource owner `xdit-project`;
+- access to the xDiT repository only;
+- Contents and Pull requests set to read and write;
+- no Workflows permission, so it cannot change xDiT's workflows.
+
+xdit-project must allow fine-grained tokens. The token's owner must be listed
+in `XDIT_CI_ALLOWED_ACTORS`, because xDiT Poller only starts a `/ci-rocm` run
+for those users. Without the secret, the job fails after the test passes.
+
 Threat detection runs Copilot with its working directory set to the staged
 detection inputs, because on `arc-dind` runners its default directories do not
 include them ([github/gh-aw#66926](https://github.com/github/gh-aw/issues/66926)).
@@ -335,7 +366,8 @@ The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
-and issues in this repository, and comment on repair issues. Each run is capped
+and issues in this repository, and comment on repair issues; only Nightly
+Repair Test writes to xDiT, as described above. Each run is capped
 at 1000 AI credits, and each workflow at 3000 per day. ROCm runs time out after
 60 minutes and xDiT runs after 180, because xDiT benchmark failures can need
 several hour-long GPU jobs. After editing a workflow

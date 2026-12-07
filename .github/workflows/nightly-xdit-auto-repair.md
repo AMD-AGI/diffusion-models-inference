@@ -159,4 +159,50 @@ or a change to this repository's benchmark configs or code. For example, an
 operation that fails during the distributed environment's cleanup, such as a
 GPU allocation made after the device is torn down, can be patched in xDiT when
 the right behaviour is clear from upstream's code and history. If the cause is
-in xDiT, say so in the repair or diagnosis so that it can be reported upstream.
+in xDiT, say so in the repair or diagnosis, and if you fix it, offer the fix
+upstream as described below.
+
+### Fixes to xDiT's own code
+
+When the root cause is a bug in xDiT's own code and your repair fixes it in
+xDiT, also offer the fix to xDiT. This does not apply to refreshing an existing
+patch, to workarounds for this repository's images, runners or CI, or to
+changes outside xDiT's `xfuser/` and `tests/`.
+
+1. Put the fix in a new patch file, `patches/xfuser_<name>.patch`, that holds
+   only this fix and its tests, applies to the failing commit on its own
+   without this repository's other patches, and has its own `git apply` line
+   in `docker/Dockerfile.ci`. Check it as for an outdated patch, against a
+   scratch tree of the files it touches at the failing commit.
+2. Read xDiT's `AGENTS.md` and `.github/skills/testing/SKILL.md` at the failing
+   commit and follow them: add a regression test for the failure to the same
+   patch, normally under `tests/unit/` mirroring `xfuser/`, or under
+   `tests/integration/accelerator/` when it needs a GPU.
+3. Run xDiT's test selections from that skill on the GPUs with
+   `benchmark_image`, one selection per job, after applying the patch with
+   `git -C /app/xDiT apply <checkout>/patches/<patch>` and from `/app/xDiT`:
+   the CPU ones with `gpus` 0 and the ROCm accelerator ones with the GPUs they
+   need. Containers have no network, so report a selection that cannot run, for
+   example because pytest or a test dependency is missing from the image, as
+   not run. Rerunning the failed experiment with the patch counts as the
+   end-to-end test.
+4. When you call `nightly_repair_test`, also set `upstream_patch` to the patch
+   file's path, `upstream_title` to a title in xDiT's style naming the fix, and
+   `upstream_body` to a pull request body that follows xDiT's
+   `.github/pull_request_template.md` at the failing commit. Write it for
+   xDiT's maintainers, without this repository's internal context: the failure
+   with its error and the command that reproduces it, the root cause and the
+   fix in Summary; in Validation, for each selection and experiment you ran,
+   the GPU from `rocminfo`, the image, the exact command and the
+   passed/skipped/deselected counts, ticking only the boxes your runs support;
+   and in Notes, what was not run and why.
+
+Only if the repair test passes does it push the patch as it is on the repair
+branch to `amd-auto-repair/run-<run id>` in xdit-project/xDiT, based on the
+failing commit, open a draft pull request with links to the failed run and this
+repair, comment `/ci-rocm run_tests=true` on it to run the hardware compat run
+and xDiT's tests on the pull request, and link it on the repair issue. Set these
+inputs in every attempt whose repair contains such a patch, also when you only
+rerun the test. Say in the `push_repair_branch` body that the fix will be
+offered upstream once its test passes. When xDiT merges it, the patch stops
+applying and a later repair removes it.
