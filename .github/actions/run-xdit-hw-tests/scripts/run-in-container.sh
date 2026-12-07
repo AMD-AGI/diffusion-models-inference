@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 set -uo pipefail
-umask 000
+mkdir -p "$XDIT_TEST_OUTPUT_DIR" || exit 1
 cd /app/xDiT || exit 1
 case "${XDIT_TEST_SUITE:-}" in
   single)
@@ -39,8 +39,10 @@ export PYTHONUNBUFFERED=1
 failed=0
 # A single xdist worker keeps tests serial on the GPU, but a crashing test (e.g. a
 # native abort) only kills the worker: it is reported as failed, a fresh worker
-# continues, and the JUnit report is still written.
+# continues, and the JUnit report is still written. The thread timeout handles a
+# hung test the same way, so it cannot hold its GPUs until the job timeout.
 python3 -m pytest -m "$selector" -n 1 --max-worker-restart=10 \
+  --timeout=600 --timeout-method=thread --durations=25 \
   --junitxml="$XDIT_TEST_OUTPUT_DIR/$XDIT_TEST_SUITE.xml" || failed=1
 python3 - "$XDIT_TEST_OUTPUT_DIR/$XDIT_TEST_SUITE.xml" "$XDIT_TEST_SUITE" <<'PY' || failed=1
 import sys
