@@ -202,11 +202,9 @@ jobs:
     with:
       git_ref: ${{ needs.prepare.outputs.amd_ref }}
       image_tag: ${{ needs.prepare.outputs.image_tag }}
-      core_image_name: ${{ vars.CORE_IMAGE || 'amdsiloai/pytorch-xdit-core' }}
-      staging_image_name: ${{ vars.STAGING_IMAGE || 'amdsiloai/pytorch-xdit-staging' }}
+      framework: xdit
       cache_image_name: ${{ vars.BUILDCACHE_IMAGE || 'amdsiloai/pytorch-xdit-buildcache' }}
       cache_scope: 'xdit-external'
-      build_untuned_image: true
       runner: 'build-only'
       docker_build_args: |
         XDIT_COMMIT=${{ inputs.xdit_sha }}
