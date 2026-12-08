@@ -281,7 +281,7 @@ COPY --from=evidence_mori /evidence/mori /opt/license-evidence/mori-build-source
 
 FROM core_base AS build_aiter_modules
 ARG ROCM_GFX_TARGETS
-ARG AITER_PREBUILD_PROFILE=runtime
+ARG AITER_PREBUILD_PROFILE=default
 RUN --mount=type=bind,source=docker/prebuild_aiter.py,target=/tmp/prebuild_aiter.py \
     GPU_ARCHS="${ROCM_GFX_TARGETS}" AITER_AOT_IMPORT=1 AITER_JIT_DIR=/prebuilt \
     python /tmp/prebuild_aiter.py --profile "${AITER_PREBUILD_PROFILE}" && rm -rf /prebuilt/build

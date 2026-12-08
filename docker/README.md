@@ -11,22 +11,23 @@
 
 ## How-tos
 
-### Prebuild AITER modules for xDiT
+### Prebuild AITER modules
 
 `Dockerfile.ci` builds native AITER libraries for `ROCM_GFX_TARGETS` on a CPU build worker.
-The default `runtime` profile includes fixed-length and packed FMHA v3, FMHA v4,
-and the quantization and norm modules used by xDiT. Builds that target gfx950
+Both profiles include fixed-length and packed FMHA v3, FMHA v4,
+and the quantization and normalization modules. Builds that target gfx950
 also include the assembly GEMM wrappers for quantized attention-output projections.
 The build log reports the size of each library. The core image takes only the
 finished libraries and uses the HSA code objects from its pinned AITER checkout.
 
-For xDiT's BF16 fallback tests at head dimensions 64 and 256, select the
-`xdit-tests` profile. This adds the dense and packed CK variants that return
-log-sum-exp for ring attention. Other CK variants, Triton, and FlyDSL retain
-their runtime compilation behavior.
+With no build argument, the image uses the `default` profile. It also prebuilds
+the dense and packed BF16 Composable Kernel (CK) attention fallbacks that return
+log-sum-exp. The `minimal` profile omits only these two libraries: AITER builds
+them on first use if a workload needs them. Neither profile changes how other
+CK variants, Triton, or FlyDSL compile at runtime.
 
 ```sh
-docker build -f docker/Dockerfile.ci --build-arg AITER_PREBUILD_PROFILE=xdit-tests -t xdit-aiter-test .
+docker build -f docker/Dockerfile.ci --build-arg AITER_PREBUILD_PROFILE=minimal -t aiter-minimal .
 ```
 
 To extend coverage, find the module name in AITER's `start build [...]` log.
@@ -38,7 +39,7 @@ inside a ROCm image with AITER installed.
 
 ```sh
 GPU_ARCHS='gfx942;gfx950' AITER_AOT_IMPORT=1 AITER_JIT_DIR=/tmp/aiter-prebuild \
-    python docker/prebuild_aiter.py module_mha_v4_quant
+    python docker/prebuild_aiter.py --profile minimal module_mha_v4_quant
 ```
 
 ### Build framework images in CI

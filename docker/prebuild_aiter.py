@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Build the native AITER modules used by xDiT with the installed ROCm and Torch."""
+"""Prebuild native AITER modules with the installed ROCm and Torch."""
 
 import argparse
 from pathlib import Path
@@ -9,21 +9,21 @@ from pathlib import Path
 from aiter.jit import core
 
 
-DEFAULT_MODULES = (
+COMMON_MODULES = (
     "module_aiter_core",
     # Fixed-length, packed, and mixed-precision attention.
     "module_fmha_v3_fwd",
     "module_fmha_v3_varlen_fwd",
     "module_fmha_v4_fwd",
     "module_mha_v4_quant",
-    # Diffusion model norms and the xDiT RMSNorm materialization test.
+    # Group normalization and quantized RMS normalization.
     "module_groupnorm",
     "module_rmsnorm_quant",
     # Activation and weight quantization.
     "module_quant",
 )
 
-# The xDiT quantized attention-output tests use these GEMMs on gfx950.
+# Assembly GEMMs for quantized attention-output projections on gfx950.
 GFX950_MODULES = (
     "module_gemm_a4w4_asm",
     "module_gemm_a6w6_asm",
@@ -59,8 +59,8 @@ def build(module: str, **variant) -> int:
     return size
 
 
-def build_xdit_ck_fallbacks() -> int:
-    """Build the dense and packed BF16 fallbacks with LSE used by xDiT's ring attention."""
+def build_ck_fallbacks() -> int:
+    """Build dense and packed BF16 attention fallbacks that return log-sum-exp."""
     import torch
     from aiter.ops.mha import cmdGenFunc_mha_fwd, cmdGenFunc_mha_varlen_fwd
 
@@ -100,14 +100,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--profile",
-        choices=("runtime", "xdit-tests"),
-        default="runtime",
-        help="xdit-tests also builds the dense and packed BF16 CK fallbacks.",
+        choices=("default", "minimal"),
+        default="default",
+        help="The default profile includes the dense and packed BF16 CK fallbacks. The minimal profile omits them.",
     )
-    parser.add_argument("modules", nargs="*", help="Replace the default module list with these names.")
+    parser.add_argument(
+        "modules", nargs="*", help="Replace the named module list. The profile still controls CK fallbacks."
+    )
     args = parser.parse_args()
-    defaults = DEFAULT_MODULES + (GFX950_MODULES if "gfx950" in core.get_gfx_list() else ())
-    total = sum(build(module) for module in (args.modules or defaults))
-    if args.profile == "xdit-tests":
-        total += build_xdit_ck_fallbacks()
+    modules = COMMON_MODULES + (GFX950_MODULES if "gfx950" in core.get_gfx_list() else ())
+    total = sum(build(module) for module in (args.modules or modules))
+    if args.profile == "default":
+        total += build_ck_fallbacks()
     print(f"Total AITER prebuild: {total:,} bytes")
