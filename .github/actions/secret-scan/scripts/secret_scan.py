@@ -32,6 +32,7 @@ digest checks out, instead of being downloaded again.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import hashlib
 import json
@@ -275,28 +276,30 @@ class LocalBlobs:
     A blob enters the layout only once its local copy hashes to the expected
     digest; blobs the export lacks are downloaded from the registry instead.
     When every blob of an image is in the layout, Trivy scans the layout
-    rather than pulling the image from the registry again.
+    rather than pulling the image from the registry again. Any filesystem
+    error disables the layout, and the rest of the scan uses the registry.
     """
 
     def __init__(self, root: Path, export: Path | None) -> None:
         self.root = root
         self.blob_dir = root / "blobs" / "sha256"
+        self.export_dir = export / "blobs" / "sha256" if export else None
         self.verified_export_blobs: set[str] = set()
         self.layout_available = True
         try:
             self.blob_dir.mkdir(parents=True)
             (root / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}\n')
+            if self.export_dir and not self.export_dir.is_dir():
+                annotation(
+                    "warning", f"No local blobs at {self.export_dir}; downloading from the registry", "Local blobs"
+                )
+                self.export_dir = None
         except OSError as exc:
-            self.layout_available = False
-            annotation(
-                "warning",
-                f"Could not initialize the local OCI layout ({exc}); scanning images from the registry",
-                "Local blobs",
-            )
-        self.export_dir = export / "blobs" / "sha256" if export and self.layout_available else None
-        if self.export_dir and not self.export_dir.is_dir():
-            annotation("warning", f"No local blobs at {self.export_dir}; downloading from the registry", "Local blobs")
-            self.export_dir = None
+            self.disable(f"Could not initialize the local OCI layout ({exc})")
+
+    def disable(self, reason: str) -> None:
+        self.layout_available = False
+        annotation("warning", f"{reason}; using the registry for the rest of the scan", "Local blobs")
 
     def path(self, digest: str) -> Path:
         return self.blob_dir / digest.removeprefix("sha256:")
@@ -306,27 +309,32 @@ class LocalBlobs:
         if not self.layout_available:
             return None
         dest = self.path(digest)
-        if dest.is_file():
-            return dest
-        source = self.export_dir / dest.name if self.export_dir else None
-        if source is None or not source.is_file():
-            return None
         try:
+            if dest.is_file():
+                return dest
+            source = self.export_dir / dest.name if self.export_dir else None
+            if source is None or not source.is_file():
+                return None
             try:
                 os.link(source, dest)
             except OSError as exc:
                 log(f"    hard link unavailable; copying local blob instead ({exc})")
                 shutil.copyfile(source, dest)
             actual = file_digest(dest)
+            if actual != digest:
+                annotation(
+                    "warning",
+                    f"Local blob {source} does not match {digest} ({actual}); downloading it from the registry",
+                    "Local blobs",
+                )
+                dest.unlink()
+                return None
         except OSError as exc:
-            actual = f"unreadable: {exc}"
-        if actual != digest:
-            dest.unlink(missing_ok=True)
-            annotation(
-                "warning",
-                f"Local blob {source} does not match {digest} ({actual}); downloading it from the registry",
-                "Local blobs",
-            )
+            # A partial copy is never read once the layout is disabled, so
+            # removing it only frees space.
+            with contextlib.suppress(OSError):
+                dest.unlink(missing_ok=True)
+            self.disable(f"Could not use local blob {digest} ({exc})")
             return None
         self.verified_export_blobs.add(digest)
         return dest
@@ -338,11 +346,7 @@ class LocalBlobs:
         try:
             path.rename(self.path(digest))
         except OSError as exc:
-            annotation(
-                "warning",
-                f"Could not add blob {digest} to the local OCI layout ({exc}); scanning images from the registry",
-                "Local blobs",
-            )
+            self.disable(f"Could not add blob {digest} to the local OCI layout ({exc})")
 
     def prepare_image_layout(self, repo: str, digest: str) -> Path | None:
         """Write the image manifest and point index.json at it if all of its blobs are present."""
@@ -350,9 +354,9 @@ class LocalBlobs:
             return None
         raw = fetch_manifest_bytes(repo, digest)
         manifest = json.loads(raw)
-        if not all(self.path(descriptor["digest"]).is_file() for descriptor in manifest_blobs(manifest)):
-            return None
         try:
+            if not all(self.path(descriptor["digest"]).is_file() for descriptor in manifest_blobs(manifest)):
+                return None
             self.path(digest).write_bytes(raw)
             descriptor = {
                 "mediaType": manifest.get("mediaType") or "application/vnd.oci.image.manifest.v1+json",
@@ -366,11 +370,7 @@ class LocalBlobs:
             }
             (self.root / "index.json").write_text(json.dumps(index) + "\n")
         except OSError as exc:
-            annotation(
-                "warning",
-                f"Could not prepare the local OCI layout for {digest} ({exc}); scanning the image from the registry",
-                "Local blobs",
-            )
+            self.disable(f"Could not prepare the local OCI layout for {digest} ({exc})")
             return None
         return self.root
 
@@ -588,6 +588,7 @@ def scan_image_manifest(
     report_dir: Path,
 ) -> dict:
     reference = image.reference
+    log(f"Scanning image {name} ({platform}) from {image.location}: {reference}")
     report_path = report_dir / f"{hashlib.sha256((name + reference).encode()).hexdigest()[:16]}.json"
     report_path.unlink(missing_ok=True)
     result = run(
@@ -664,6 +665,20 @@ def scan_image_manifest(
         "report": report_path.name,
         "table_report": table_path.name if converted.returncode == 0 else None,
     }
+
+
+def scan_image(name: str, image: ImageSource, platform: str, **options: Path) -> dict:
+    """Scan an image manifest, retrying the same digest from the registry if its local layout fails."""
+    if image.layout:
+        try:
+            return scan_image_manifest(name, image, platform, **options)
+        except ScanError as exc:
+            annotation(
+                "warning",
+                f"{name} ({platform}): scanning local blobs failed ({exc}); retrying from the registry",
+                "Local blobs",
+            )
+    return scan_image_manifest(name, ImageSource(image.reference), platform, **options)
 
 
 def trivy_version() -> str:
@@ -767,8 +782,7 @@ def command_scan(args: argparse.Namespace) -> int:
             for digest, platform in manifests:
                 try:
                     image = ImageSource(f"{repo}@{digest}", local_blobs.prepare_image_layout(repo, digest))
-                    log(f"Scanning image {target['name']} ({platform}) from {image.location}: {image.reference}")
-                    image_result = scan_image_manifest(
+                    image_result = scan_image(
                         target["name"],
                         image,
                         platform,

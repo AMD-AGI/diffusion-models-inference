@@ -334,7 +334,8 @@ jobs:
         if: always()
         run: |
           if [ -d "${SCAN_BLOBS_DIR:-}" ]; then
-            du -sh "${SCAN_BLOBS_DIR}"
+            # The size is informational; the removal must always run.
+            du -sh "${SCAN_BLOBS_DIR}" || true
             rm -rf "${SCAN_BLOBS_DIR}"
           fi
       
