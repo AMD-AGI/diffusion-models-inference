@@ -11,13 +11,15 @@ from aiter.jit import core
 
 COMMON_MODULES = (
     "module_aiter_core",
-    # Fixed-length, packed, and mixed-precision attention.
+    # Fixed-length, packed, mixed-precision, and split-KV attention.
     "module_fmha_v3_fwd",
     "module_fmha_v3_varlen_fwd",
     "module_fmha_v4_fwd",
     "module_mha_v4_quant",
-    # Group normalization and quantized RMS normalization.
+    "module_mha_fwd_native_splitkv",
+    # Group normalization and both plain and quantized RMS normalization.
     "module_groupnorm",
+    "module_rmsnorm",
     "module_rmsnorm_quant",
     # Activation and weight quantization.
     "module_quant",

@@ -14,9 +14,9 @@
 ### Prebuild AITER modules
 
 `Dockerfile.ci` builds native AITER libraries for `ROCM_GFX_TARGETS` on a CPU build worker.
-Both profiles include fixed-length and packed FMHA v3, FMHA v4,
-and the quantization and normalization modules. Builds that target gfx950
-also include the assembly GEMM wrappers for quantized attention-output projections.
+Both profiles include fixed-length and packed FMHA v3, FMHA v4, native split-KV
+attention, quantization, group normalization, and both plain and quantized RMSNorm.
+Builds that target gfx950 also include the assembly GEMM wrappers for quantized attention-output projections.
 The build log reports the size of each library. The core image takes only the
 finished libraries and uses the HSA code objects from its pinned AITER checkout.
 
