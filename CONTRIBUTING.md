@@ -300,30 +300,30 @@ agent adds a new standalone patch `patches/xfuser_<name>.patch` that holds
 the fix and a regression test under xDiT's `tests/`, runs the tests on the
 GPUs, and passes the patch, a pull request title and a body following
 xDiT's template to Nightly Repair Test as `upstream_patch`, `upstream_title`
-and `upstream_body`. When the test passes, its `upstream` job:
+and `upstream_body`. No workflow can write to xDiT, so a maintainer pushes
+the fix. When the test passes, its `upstream` job:
 
-1. Applies the patch to the tested `XDIT_COMMIT`.
-2. Pushes it as one commit to the branch `amd-auto-repair/run-<run id>` in xDiT.
-3. Opens a draft pull request against xDiT's default branch.
-4. Comments `/ci-rocm run_tests=true` on it. That comment runs xDiT Hardware
-   Compat, with xDiT's tests, on the pull request's head.
-5. Links the pull request on the repair issue.
+1. Checks that the patch applies on its own to the tested `XDIT_COMMIT`.
+2. Keeps the patch, the title and the body, with links to the failed run and
+   the repair, as the auto-repair run's `xdit-upstream-fix` artifact.
+3. Comments on the repair issue with the command to push it:
+   `.github/scripts/offer-xdit-fix.sh <auto-repair run id>`.
 
 The job refuses a patch that is already on this repository's default branch,
-and a patch that changes anything outside `xfuser/` and `tests/`. A re-run
-reuses the branch and pull request if the change is the same.
+and a patch that changes anything outside `xfuser/` and `tests/`.
 
-The pull request, its commit and its comments are authored by the owner of
-the `XDIT_UPSTREAM_TOKEN` secret. This must be a fine-grained token with:
-
-- resource owner `xdit-project`;
-- access to the xDiT repository only;
-- Contents and Pull requests set to read and write;
-- no Workflows permission, so it cannot change xDiT's workflows.
-
-xdit-project must allow fine-grained tokens. The token's owner must be listed
-in `XDIT_CI_ALLOWED_ACTORS`, because xDiT Poller only starts a `/ci-rocm` run
-for those users. Without the secret, the job fails after the test passes.
+The script needs git, jq, and `gh` logged in as a user who can push to xDiT.
+It downloads the artifact, applies the patch to the tested commit, refuses it
+for the same reasons, and pushes it as one commit, authored by your git
+identity, to the branch `amd-auto-repair/run-<nightly run id>` in xDiT. Then
+it prints a link that opens the pull request with the title and body filled
+in. When the link would be too long for GitHub, the body is left out of the
+link and printed for you to paste. A re-run reuses the branch if the change
+is the same, and prints the pull request if there is one. After opening the
+pull request, comment `/ci-rocm run_tests=true` on it to run xDiT Hardware
+Compat, with xDiT's tests, on its head; xDiT Poller only starts it for users
+listed in `XDIT_CI_ALLOWED_ACTORS`. The artifact expires with the run's
+other artifacts.
 
 Threat detection runs Copilot with its working directory set to the staged
 detection inputs, because on `arc-dind` runners its default directories do not
@@ -366,8 +366,8 @@ The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
-and issues in this repository, and comment on repair issues; only Nightly
-Repair Test writes to xDiT, as described above. Each run is capped
+and issues in this repository, and comment on repair issues; no workflow
+writes to xDiT, as described above. Each run is capped
 at 1000 AI credits, and each workflow at 3000 per day. ROCm runs time out after
 60 minutes and xDiT runs after 180, because xDiT benchmark failures can need
 several hour-long GPU jobs. After editing a workflow

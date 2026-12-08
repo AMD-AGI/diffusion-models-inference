@@ -197,11 +197,11 @@ changes outside xDiT's `xfuser/` and `tests/`.
    passed/skipped/deselected counts, ticking only the boxes your runs support;
    and in Notes, what was not run and why.
 
-Only if the repair test passes does it push the patch as it is on the repair
-branch to `amd-auto-repair/run-<run id>` in xdit-project/xDiT, based on the
-failing commit, open a draft pull request with links to the failed run and this
-repair, comment `/ci-rocm run_tests=true` on it to run the hardware compat run
-and xDiT's tests on the pull request, and link it on the repair issue. Set these
+If the repair test passes, it checks that the patch as it is on the repair
+branch applies on its own to the failing commit, and asks on the repair issue
+for a maintainer to push it to `amd-auto-repair/run-<run id>` in
+xdit-project/xDiT and open the pull request from it, with links to the failed
+run and this repair. Set these
 inputs in every attempt whose repair contains such a patch, also when you only
 rerun the test. Say in the `push_repair_branch` body that the fix will be
 offered upstream once its test passes. When xDiT merges it, the patch stops
