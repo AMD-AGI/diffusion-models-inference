@@ -17,12 +17,7 @@
     num_iterations: 10
     ulysses_degree: 8
     use_torch_compile: true
-    diffusion_attention_config:
-      default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
-          format: bf16
-          kv_splits: auto
+    attention_backend: FLASH_ATTN
 
 - name: qwen_image_2_1.default.hopper
   tags: [lucid, hopper, h200]
