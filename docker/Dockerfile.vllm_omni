@@ -30,12 +30,14 @@ ENV VLLM_OMNI_TARGET_DEVICE=rocm
 
 WORKDIR /app/external
 
+# libgl1 provides libGL.so.1, which the opencv-python cv2 module imported by diffusers needs.
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         curl \
         pkg-config \
         libdrm-dev \
         libopenmpi3 \
+        libgl1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install flash-attention.
