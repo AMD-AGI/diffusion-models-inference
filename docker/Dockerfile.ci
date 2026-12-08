@@ -18,7 +18,7 @@ ARG ROCM_WHEEL_PYTHON_TAG="cp312"
 # one index. ROCM_WHEEL_VERSION selects one TheRock build; torch pins rocm and
 # triton to that exact version.
 ARG ROCM_WHEEL_INDEX="https://nightly.repo.amd.com/rocm/whl-next"
-ARG ROCM_WHEEL_VERSION="10.3.0a20261108"
+ARG ROCM_WHEEL_VERSION="10.3.0a20261119"
 # ROCM_GFX_TARGETS selects the architecture-specific device wheels and the
 # MORI GPU targets.
 # Values are ";" separated; supported LLVM targets are documented at
