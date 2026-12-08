@@ -11,6 +11,36 @@
 
 ## How-tos
 
+### Prebuild AITER modules for xDiT
+
+`Dockerfile.ci` builds native AITER libraries for `ROCM_GFX_TARGETS` on a CPU build worker.
+The default `runtime` profile includes fixed-length and packed FMHA v3, FMHA v4,
+and the quantization and norm modules used by xDiT. Builds that target gfx950
+also include the assembly GEMM wrappers for quantized attention-output projections.
+The build log reports the size of each library. The core image takes only the
+finished libraries and uses the HSA code objects from its pinned AITER checkout.
+
+For xDiT's BF16 fallback tests at head dimensions 64 and 256, select the
+`xdit-tests` profile. This adds the dense and packed CK variants that return
+log-sum-exp for ring attention. Other CK variants, Triton, and FlyDSL retain
+their runtime compilation behavior.
+
+```sh
+docker build -f docker/Dockerfile.ci --build-arg AITER_PREBUILD_PROFILE=xdit-tests -t xdit-aiter-test .
+```
+
+To extend coverage, find the module name in AITER's `start build [...]` log.
+For a named recipe in `aiter/jit/optCompilerConfig.json`, add the name to
+the module list in [prebuild_aiter.py](prebuild_aiter.py). For a generated CK
+variant, use the same recipe selector as the runtime so the library name and
+kernel filter match. To try one recipe, run the helper from this checkout
+inside a ROCm image with AITER installed.
+
+```sh
+GPU_ARCHS='gfx942;gfx950' AITER_AOT_IMPORT=1 AITER_JIT_DIR=/tmp/aiter-prebuild \
+    python docker/prebuild_aiter.py module_mha_v4_quant
+```
+
 ### Build framework images in CI
 
 Pushes to `main` build xDiT only, with the same path exclusions as before.
@@ -146,8 +176,8 @@ environment variables `ROCM_WHEEL_CONSTRAINTS`, `ROCM_WHEEL_BUILD_INFO`, and
 `ROCM_WHEEL_THEROCK_MANIFEST` give these paths, and the record-image-versions
 action copies the files into the versions artifact.
 
-During the build, a build argument (`ARG PIP_CONSTRAINT` in `core`) applies
-the constraints file to the `pip` runs in `core` and `final`. Thus AITER,
+During the build, a build argument (`ARG PIP_CONSTRAINT` in `core_base`) applies
+the constraints file to the `pip` runs in `core_base` and `final`. Thus AITER,
 diffusers, xDiT, and other dependencies cannot replace torch, Triton, or the
 ROCm wheels. `install_rocm_wheels --check` after the package installs in
 `final` makes sure of this. The published image does not set
@@ -166,11 +196,11 @@ ENV PIP_CONSTRAINT="${ROCM_WHEEL_CONSTRAINTS}"
 
 | Target | Contents | Use |
 | --- | --- | --- |
-| `rocm_sdk` | ROCm SDK (`rocm-sdk-core`, `-libraries`, `-devel`, `rocm-profiler`, and device wheels for each arch in `ROCM_GFX_TARGETS`), torch, torchvision, torchaudio, Triton. `/opt/rocm` links to the devel tree | Parent of `build_mori` and `core` |
+| `rocm_sdk` | ROCm SDK (`rocm-sdk-core`, `-libraries`, `-devel`, `rocm-profiler`, and device wheels for each arch in `ROCM_GFX_TARGETS`), torch, torchvision, torchaudio, Triton. `/opt/rocm` links to the devel tree | Parent of `build_mori` and `core_base` |
 
-`build_mori` builds the MORI wheel from `rocm_sdk` without UMBP, and `core`
-installs it after AITER; MORI provides the symmetric memory behind AITER's
-intranode attention A2A.
+`build_mori` builds the MORI wheel from `rocm_sdk` without UMBP, and `core_base`
+installs it after AITER. MORI provides the symmetric memory behind AITER's
+intranode attention A2A. `core` adds the libraries from `build_aiter_modules` to `core_base`.
 `final` installs rocprofiler-compute's Python requirements.
 
 ```sh
