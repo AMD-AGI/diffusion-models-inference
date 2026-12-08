@@ -30,6 +30,8 @@ RUN git clone ${SGL_REPO} sglang && \
     git checkout ${SGL_COMMIT} && \
     cd python/sglang/kernels/aot && \
     mv pyproject_rocm.toml pyproject.toml && \
+    sed -i 's/"-std=c++17"/"-std=c++20"/' setup_rocm.py && \
+    grep -q '"-std=c++20"' setup_rocm.py && \
     AMDGPU_TARGET=${AMDGPU_TARGET} python setup_rocm.py install && \
     cd ../../../../ && \
     mv python/pyproject_other.toml python/pyproject.toml && \
