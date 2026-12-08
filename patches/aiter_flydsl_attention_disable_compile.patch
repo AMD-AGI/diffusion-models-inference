@@ -1,0 +1,63 @@
+diff --git a/aiter/ops/flydsl/fmha_kernels.py b/aiter/ops/flydsl/fmha_kernels.py
+--- a/aiter/ops/flydsl/fmha_kernels.py
++++ b/aiter/ops/flydsl/fmha_kernels.py
+@@ -662,6 +662,8 @@
+     )
+ 
+ 
++# Keep host-side FlyDSL/MLIR construction outside Dynamo so its context survives.
++@torch.compiler.disable
+ def flydsl_flash_attn_varlen_fwd(
+     q: torch.Tensor,
+     k: torch.Tensor,
+@@ -971,6 +973,8 @@
+     )
+ 
+ 
++# Keep host-side FlyDSL/MLIR construction outside Dynamo so its context survives.
++@torch.compiler.disable
+ def flydsl_flash_attn_batch_fwd(
+     q: torch.Tensor,
+     k: torch.Tensor,
+diff --git a/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a16w16_m32x8.py b/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a16w16_m32x8.py
+--- a/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a16w16_m32x8.py
++++ b/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a16w16_m32x8.py
+@@ -3364,6 +3364,8 @@
+     )
+ 
+ 
++# Keep host-side FlyDSL/MLIR construction outside Dynamo so its context survives.
++@torch.compiler.disable
+ def flash_attn_varlen_m32x8(
+     q: torch.Tensor,
+     k: torch.Tensor,
+@@ -3742,6 +3744,8 @@
+     return out
+ 
+ 
++# Keep host-side FlyDSL/MLIR construction outside Dynamo so its context survives.
++@torch.compiler.disable
+ def flash_attn_batch_m32x8(
+     q: torch.Tensor,
+     k: torch.Tensor,
+diff --git a/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a8w8_m32x8.py b/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a8w8_m32x8.py
+--- a/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a8w8_m32x8.py
++++ b/aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a8w8_m32x8.py
+@@ -3468,6 +3468,8 @@
+     )
+ 
+ 
++# Keep host-side FlyDSL/MLIR construction outside Dynamo so its context survives.
++@torch.compiler.disable
+ def flash_attn_varlen_a8w8_m32x8(
+     q: torch.Tensor,
+     k: torch.Tensor,
+@@ -3902,6 +3904,8 @@
+     return out
+ 
+ 
++# Keep host-side FlyDSL/MLIR construction outside Dynamo so its context survives.
++@torch.compiler.disable
+ def flash_attn_batch_a8w8_m32x8(
+     q: torch.Tensor,
+     k: torch.Tensor,
