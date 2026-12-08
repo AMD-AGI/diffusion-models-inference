@@ -281,9 +281,19 @@ class LocalBlobs:
     def __init__(self, root: Path, export: Path | None) -> None:
         self.root = root
         self.blob_dir = root / "blobs" / "sha256"
-        self.blob_dir.mkdir(parents=True)
-        (root / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}\n')
-        self.export_dir = export / "blobs" / "sha256" if export else None
+        self.verified_export_blobs: set[str] = set()
+        self.layout_available = True
+        try:
+            self.blob_dir.mkdir(parents=True)
+            (root / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}\n')
+        except OSError as exc:
+            self.layout_available = False
+            annotation(
+                "warning",
+                f"Could not initialize the local OCI layout ({exc}); scanning images from the registry",
+                "Local blobs",
+            )
+        self.export_dir = export / "blobs" / "sha256" if export and self.layout_available else None
         if self.export_dir and not self.export_dir.is_dir():
             annotation("warning", f"No local blobs at {self.export_dir}; downloading from the registry", "Local blobs")
             self.export_dir = None
@@ -293,6 +303,8 @@ class LocalBlobs:
 
     def get(self, digest: str) -> Path | None:
         """Return the verified local copy of a blob, or None to download it."""
+        if not self.layout_available:
+            return None
         dest = self.path(digest)
         if dest.is_file():
             return dest
@@ -302,7 +314,8 @@ class LocalBlobs:
         try:
             try:
                 os.link(source, dest)
-            except OSError:
+            except OSError as exc:
+                log(f"    hard link unavailable; copying local blob instead ({exc})")
                 shutil.copyfile(source, dest)
             actual = file_digest(dest)
         except OSError as exc:
@@ -315,26 +328,50 @@ class LocalBlobs:
                 "Local blobs",
             )
             return None
+        self.verified_export_blobs.add(digest)
         return dest
 
     def adopt(self, path: Path, digest: str) -> None:
         """Move a blob already verified against its digest into the layout."""
-        path.rename(self.path(digest))
+        if not self.layout_available:
+            return
+        try:
+            path.rename(self.path(digest))
+        except OSError as exc:
+            annotation(
+                "warning",
+                f"Could not add blob {digest} to the local OCI layout ({exc}); scanning images from the registry",
+                "Local blobs",
+            )
 
     def prepare_image_layout(self, repo: str, digest: str) -> Path | None:
         """Write the image manifest and point index.json at it if all of its blobs are present."""
+        if not self.layout_available:
+            return None
         raw = fetch_manifest_bytes(repo, digest)
         manifest = json.loads(raw)
         if not all(self.path(descriptor["digest"]).is_file() for descriptor in manifest_blobs(manifest)):
             return None
-        self.path(digest).write_bytes(raw)
-        descriptor = {
-            "mediaType": manifest.get("mediaType") or "application/vnd.oci.image.manifest.v1+json",
-            "digest": digest,
-            "size": len(raw),
-        }
-        index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [descriptor]}
-        (self.root / "index.json").write_text(json.dumps(index) + "\n")
+        try:
+            self.path(digest).write_bytes(raw)
+            descriptor = {
+                "mediaType": manifest.get("mediaType") or "application/vnd.oci.image.manifest.v1+json",
+                "digest": digest,
+                "size": len(raw),
+            }
+            index = {
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "manifests": [descriptor],
+            }
+            (self.root / "index.json").write_text(json.dumps(index) + "\n")
+        except OSError as exc:
+            annotation(
+                "warning",
+                f"Could not prepare the local OCI layout for {digest} ({exc}); scanning the image from the registry",
+                "Local blobs",
+            )
+            return None
         return self.root
 
 
@@ -715,6 +752,8 @@ def command_scan(args: argparse.Namespace) -> int:
                 annotation("error", f"{blob.digest}: {exc}", "Secret scan error")
                 continue
             findings.extend(blob_findings)
+        if args.local_blobs:
+            log(f"Verified local export blobs: {len(local_blobs.verified_export_blobs)}/{len(blobs)}")
         for target in targets:
             if not target["image_scan"]:
                 continue

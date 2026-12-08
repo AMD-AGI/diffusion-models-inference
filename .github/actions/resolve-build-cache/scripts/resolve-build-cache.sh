@@ -76,6 +76,8 @@ if [ "${EXPORT}" = "true" ]; then
   LIVE_REF="${OWN_REF}"
   # mode=max is load-bearing: the expensive work lives in builder stages that
   # never reach the final image, and mode=min cannot describe them.
+  # Keep the default compression aligned with the local scan export so matching
+  # blobs have matching digests.
   # ignore-error keeps a failed cache push from failing the image push; the
   # caller checks afterwards whether the candidate exists.
   CACHE_TO_FLAG="--cache-to type=registry,ref=${EXPORT_REF},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true"

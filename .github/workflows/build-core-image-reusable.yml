@@ -78,9 +78,9 @@ jobs:
           ref: ${{ inputs.git_ref }}
 
       # The builds also export their blobs locally so the secret scan need not
-      # download them again. mode=max (matching the registry cache) can take
-      # tens of GB, so a fuller disk gets mode=min or no export; the scan
-      # downloads whatever is missing.
+      # download them again. The thresholds are conservative estimates, not
+      # measurements, and are checked only once before the builds; the export
+      # size is logged when it is removed so they can be tuned.
       - name: Choose local scan blob mode
         env:
           EXPORT_CACHE: ${{ inputs.export_docker_cache }}
@@ -192,13 +192,16 @@ jobs:
             TARGET_ARGS=(--target "${BUILD_TARGET}")
           fi
 
+          LOCAL_CACHE_ARGS=()
+          if [ "${SCAN_BLOBS_MODE}" != "off" ]; then
+            # Keep exporter compression defaults aligned with the registry
+            # cache so identical blobs retain matching digests.
+            LOCAL_CACHE_ARGS=(--cache-to "type=local,dest=${SCAN_BLOBS_DIR},mode=${SCAN_BLOBS_MODE},ignore-error=true")
+          fi
+
           # The export runs even under --no-cache, which makes a disabled-cache
           # run the way to replace a stale cache rather than something the cache
           # needs protecting from.
-          LOCAL_CACHE_ARGS=()
-          if [ "${SCAN_BLOBS_MODE}" != "off" ]; then
-            LOCAL_CACHE_ARGS=(--cache-to "type=local,dest=${SCAN_BLOBS_DIR},mode=${SCAN_BLOBS_MODE},ignore-error=true")
-          fi
           docker buildx build \
             --builder "${BUILDX_BUILDER:?BUILDX_BUILDER is required}" \
             -f "${DOCKERFILE}" \
@@ -272,7 +275,9 @@ jobs:
             BUILD_ARGS+=(--build-arg "${build_arg}")
           done <<< "${DOCKER_BUILD_ARGS}"
 
-          # The untuned stage adds little to the core image, so mode=min suffices.
+          # Both local exports share a destination intentionally: BuildKit
+          # merges blobs there, although the later export replaces index.json.
+          # The untuned stage uses mode=min because only its image layers matter.
           LOCAL_CACHE_ARGS=()
           if [ "${SCAN_BLOBS_MODE}" != "off" ]; then
             LOCAL_CACHE_ARGS=(--cache-to "type=local,dest=${SCAN_BLOBS_DIR},mode=min,ignore-error=true")
@@ -324,12 +329,12 @@ jobs:
           policy_ref: ${{ github.ref_name }}
           local_blobs: ${{ env.SCAN_BLOBS_MODE != 'off' && env.SCAN_BLOBS_DIR || '' }}
 
-      # The export can be tens of GB; free it as soon as the scan is done,
-      # whether or not the job succeeded.
+      # Free the export as soon as the scan is done, whether or not the job succeeded.
       - name: Remove local scan blobs
         if: always()
         run: |
-          if [ -n "${SCAN_BLOBS_DIR:-}" ]; then
+          if [ -d "${SCAN_BLOBS_DIR:-}" ]; then
+            du -sh "${SCAN_BLOBS_DIR}"
             rm -rf "${SCAN_BLOBS_DIR}"
           fi
       

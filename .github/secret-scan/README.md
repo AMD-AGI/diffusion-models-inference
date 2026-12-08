@@ -26,10 +26,19 @@ vulnerabilities and misconfigurations are reported only.
    used only if its SHA-256 matches the expected digest; anything missing or
    mismatched is downloaded as usual. An image whose blobs are all local is
    given to `trivy image` as an OCI layout instead of a registry reference.
-   The cache uses `mode=max` when the build exports a registry cache, so its
-   builder-stage blobs are local too. With less than 200 GB free it falls back
-   to `mode=min`, and below 100 GB it is skipped and every blob is
-   downloaded. The cache is deleted after the scan, even if the job fails.
+   The local cache mode depends on free space in `RUNNER_TEMP`, checked once
+   before the builds:
+
+   | Free space | Core build, `export_docker_cache=true` | Core build, `export_docker_cache=false` | Untuned build |
+   |---|---|---|---|
+   | 200 GB or more | `mode=max` | `mode=min` | `mode=min` |
+   | 100–199 GB | `mode=min` | `mode=min` | `mode=min` |
+   | Under 100 GB | none | none | none |
+
+   `mode=max` also keeps the registry cache's builder-stage blobs local. The
+   thresholds are conservative estimates, not measurements; the cleanup step
+   logs the export's size so they can be tuned. The export is deleted after
+   the scan, even if the job fails.
 3. Only if no secret is found are the scanned digests copied to their real
    tags (staging/core images, live cache refs). Downstream jobs depend on the
    build job, so nothing consumes an unscanned artifact.
