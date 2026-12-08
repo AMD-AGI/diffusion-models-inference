@@ -388,6 +388,11 @@ ENV KINETO_CONFIG="/config/libkineto.conf"
 # when the pool forks again after quiesce (pytorch/pytorch#200848).
 # Remove when the image uses Python >= 3.12.8 or PyTorch has the fix.
 ENV TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL=0
+# Torch 2.14 rejects a compiled custom op that returns its input when CI is set
+# in the environment, and only warns otherwise. xDiT's Attention A2A wait does
+# that, so compiled Attention A2A runs fail in CI. Keep the warning everywhere.
+# Remove when XDIT_COMMIT includes xdit-project/xDiT#1129.
+ENV TORCHINDUCTOR_ERROR_ON_CUSTOM_OP_ALIASING=0
 # install aiter
 WORKDIR /app/external
 # Keep the Triton wheel we built from TRITON_COMMIT against our PyTorch; otherwise
