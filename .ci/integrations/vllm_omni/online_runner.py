@@ -158,6 +158,12 @@ def parse_args() -> argparse.Namespace:
     )
     server.add_argument("--use_hsdp", action="store_true")
     server.add_argument(
+        "--server_env",
+        type=json.loads,
+        default=None,
+        help="JSON object of environment variables to set for the vllm-omni server process",
+    )
+    server.add_argument(
         "--enable_cfg_batching",
         action="store_true",
         help="Run the positive and negative CFG branches as one batched forward",
@@ -344,6 +350,8 @@ def start_server(args: argparse.Namespace) -> subprocess.Popen:
     cmd = build_serve_cmd(args)
     env = os.environ.copy()
     env.setdefault("VLLM_OMNI_VIDEO_SYNC_TIMEOUT", str(args.request_timeout))
+    if args.server_env:
+        env.update({str(key): str(value) for key, value in args.server_env.items()})
     logger.info("Starting server: %s", shlex.join(cmd))
     return subprocess.Popen(cmd, env=env, preexec_fn=os.setsid)
 
