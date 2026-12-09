@@ -89,7 +89,11 @@ def _run_contracts(options: RunOptions) -> dict[str, Any]:
             env=environment,
             check=False,
         )
-    return {"status": "passed" if process.returncode == 0 else "failed", "exit_code": process.returncode, "log": str(log_path.relative_to(options.output_dir))}
+    return {
+        "status": "passed" if process.returncode == 0 else "failed",
+        "exit_code": process.returncode,
+        "log": str(log_path.relative_to(options.output_dir)),
+    }
 
 
 def _copy_pair(source: Path, destination: Path, identity: DatabaseIdentity) -> None:
@@ -188,6 +192,7 @@ def run_tuning(options: RunOptions) -> tuple[int, dict[str, Any]]:
         ]
         results = execute_tasks(
             tasks,
+            identity=identity,
             devices=device_ids(options.devices or os.environ.get("HIP_VISIBLE_DEVICES", "0")),
             driver=driver,
             run_directory=options.output_dir,
@@ -235,7 +240,9 @@ def run_tuning(options: RunOptions) -> tuple[int, dict[str, Any]]:
             "exit_code": result.process.exit_code,
             "timed_out": result.process.timed_out,
             "succeeded": result.succeeded,
-            "duration_ms": round(result.process.duration_ms, 3),
+            "duration_ms": round(
+                result.process.duration_ms + (result.first_attempt.duration_ms if result.first_attempt else 0), 3
+            ),
             "log_dir": str(result.process.log_dir.relative_to(options.output_dir)),
             "selected_solver": result.process.summary.get("selected_solver"),
         }

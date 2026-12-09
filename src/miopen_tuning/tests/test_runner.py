@@ -13,8 +13,12 @@ from miopen_tuning.runner import RunOptions, run_tuning
 
 
 IDENTITY = DatabaseIdentity("gfx950100", "3.6.3", "37f616f6")
-GOOD = "MIOpenDriver convbfp16 -n 1 -c 16 -H 16 -W 16 -k 16 -y 3 -x 3 -p 1 -q 1 -u 1 -v 1 -l 1 -j 1 -m conv -g 1 -F 1 -t 1"
-OTHER = "MIOpenDriver convfp16 -n 1 -c 32 -H 17 -W 19 -k 32 -y 3 -x 3 -p 1 -q 1 -u 2 -v 2 -l 1 -j 1 -m conv -g 2 -F 1 -t 1"
+GOOD = (
+    "MIOpenDriver convbfp16 -n 1 -c 16 -H 16 -W 16 -k 16 -y 3 -x 3 -p 1 -q 1 -u 1 -v 1 -l 1 -j 1 -m conv -g 1 -F 1 -t 1"
+)
+OTHER = (
+    "MIOpenDriver convfp16 -n 1 -c 32 -H 17 -W 19 -k 32 -y 3 -x 3 -p 1 -q 1 -u 2 -v 2 -l 1 -j 1 -m conv -g 2 -F 1 -t 1"
+)
 FAIL = "MIOpenDriver convbfp16 -n 99 -c 16 -H 16 -W 16 -k 16 -y 3 -x 3 -p 1 -q 1 -u 1 -v 1 -l 1 -j 1 -m conv -g 1 -F 1 -t 1"
 NO_FIND_RECORD = GOOD.replace("-n 1 ", "-n 2 ")
 SYSTEM_PERF = GOOD.replace("-n 1 ", "-n 3 ")
@@ -54,13 +58,21 @@ class RunnerTest(unittest.TestCase):
                 directory = Path(os.environ["MIOPEN_USER_DB_PATH"])
                 directory.mkdir(parents=True, exist_ok=True)
                 stem = "{IDENTITY.stem}"
+                batch = int(sys.argv[sys.argv.index("-n") + 1])
+                adjustment = os.environ.get("MIOPEN_DRIVER_CONV_WORKSPACE_SIZE_ADJUST")
                 if " -n 3 " in command or " -n 5 " in command:
                     print(f"MIOpen: Info [GetValues] {{perf_key}}=SolverA:system-config", file=sys.stderr)
                 elif " -n 4 " not in command:
                     print(f"MIOpen: Info [FindSolutionImpl] Search Started: {{perf_key}} : SolverA, enforce: SEARCH(3)", file=sys.stderr)
-                if " -n 2 " in command or " -n 5 " in command:
+                if batch in (2, 5, 6, 7, 8, 9) and adjustment is None:
+                    required = {{6: 134217728, 7: 134217729}}.get(batch, 2097152)
+                    for size in (1048577, required):
+                        print(f"MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: {{size}}, provided ptr: 0x1 size: 1048576", file=sys.stderr)
+                if batch in (2, 5) and adjustment is not None:
                     print("MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 2097152, provided ptr: 0x1 size: 1048576", file=sys.stderr)
-                else:
+                if batch == 9 and adjustment is not None:
+                    raise SystemExit(7)
+                if batch not in (2, 5, 6, 7, 9) or (batch == 6 and adjustment == "134217728"):
                     with (directory / f"{{stem}}.ufdb.txt").open("a") as handle:
                         handle.write(f"{{find_key}}=SolverA:0.1,0,miopenConvolutionFwdAlgoGEMM\\n")
                 if not any(f" -n {{mode}} " in command for mode in (3, 4, 5)):
@@ -159,6 +171,45 @@ class RunnerTest(unittest.TestCase):
         annotations = (self.root / "run" / "annotations.txt").read_text()
         self.assertIn("::warning title=MIOpen tuning::", annotations)
         self.assertIn(entry["command_id"], (self.root / "run" / "summary.md").read_text())
+        index = self.root / "run" / "tune" / "logs" / "index.jsonl"
+        phases = [
+            row["phase"]
+            for row in map(json.loads, index.read_text().splitlines())
+            if row["command_id"] == entry["command_id"]
+        ]
+        self.assertEqual(phases, ["tune", "workspace-retry"])
+
+    def test_workspace_retry_respects_cap_and_existing_key(self):
+        workloads = self.root / "workloads.txt"
+        commands = [GOOD.replace("-n 1 ", f"-n {batch} ") for batch in (6, 7, 8)]
+        workloads.write_text("\n".join(commands) + "\n")
+        exit_code, report = run_tuning(self.options([workloads], devices="0"))
+        self.assertEqual(exit_code, 0, report["errors"])
+        self.assertEqual([entry["command"] for entry in report["db"]["missing_find_records"]], [commands[1]])
+        results = {entry["command"]: entry for entry in report["tuning"]["results"]}
+        for command in commands:
+            result = results[command]
+            log = self.root / "run" / "tune" / "logs" / result["command_id"]
+            first = json.loads((log / "metadata.json").read_text())
+            retry_path = log / "workspace-retry" / "metadata.json"
+            self.assertEqual(retry_path.exists(), command == commands[0])
+            if retry_path.exists():
+                retry = json.loads(retry_path.read_text())
+                self.assertEqual(retry["gpu_id"], first["gpu_id"])
+                self.assertEqual(
+                    retry["environment"]["MIOPEN_USER_DB_PATH"], first["environment"]["MIOPEN_USER_DB_PATH"]
+                )
+                self.assertEqual(retry["environment"]["MIOPEN_DRIVER_CONV_WORKSPACE_SIZE_ADJUST"], "134217728")
+                self.assertEqual(self.root / "run" / result["log_dir"], retry_path.parent)
+
+    def test_failed_workspace_retry_blocks_installation(self):
+        workloads = self.root / "workloads.txt"
+        workloads.write_text(GOOD.replace("-n 1 ", "-n 9 ") + "\n")
+        exit_code, report = run_tuning(self.options([workloads]))
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(report["tuning"]["failed"], 1)
+        self.assertEqual(report["tuning"]["results"][0]["exit_code"], 7)
+        self.assertFalse(report["db"]["installed"])
 
     def test_perf_record_served_by_system_db_does_not_block(self):
         workloads = self.root / "workloads.txt"
