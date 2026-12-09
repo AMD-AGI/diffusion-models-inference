@@ -157,6 +157,11 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     server.add_argument("--use_hsdp", action="store_true")
+    server.add_argument(
+        "--enable_cfg_batching",
+        action="store_true",
+        help="Run the positive and negative CFG branches as one batched forward",
+    )
     server.add_argument("--enable_slicing", action="store_true")
     server.add_argument("--enable_tiling", action="store_true")
     server.add_argument(
@@ -301,6 +306,8 @@ def build_serve_cmd(args: argparse.Namespace) -> list[str]:
         ]
     if args.use_hsdp:
         cmd += ["--use-hsdp"]
+    if args.enable_cfg_batching:
+        cmd += ["--enable-cfg-batching"]
     if args.enable_slicing:
         cmd += ["--vae-use-slicing"]
     if args.enable_tiling:
