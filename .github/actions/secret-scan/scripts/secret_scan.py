@@ -270,6 +270,15 @@ def file_digest(path: Path) -> str:
     return "sha256:" + hasher.hexdigest()
 
 
+def link_or_copy(source: Path, dest: Path) -> None:
+    """Hard-link a file, which needs no free space, or copy it when linking is not possible."""
+    try:
+        os.link(source, dest)
+    except OSError as exc:
+        log(f"    hard link unavailable; copying instead ({exc})")
+        shutil.copyfile(source, dest)
+
+
 class LocalBlobs:
     """An OCI layout of blobs taken from a local BuildKit export.
 
@@ -315,11 +324,7 @@ class LocalBlobs:
             source = self.export_dir / dest.name if self.export_dir else None
             if source is None or not source.is_file():
                 return None
-            try:
-                os.link(source, dest)
-            except OSError as exc:
-                log(f"    hard link unavailable; copying local blob instead ({exc})")
-                shutil.copyfile(source, dest)
+            link_or_copy(source, dest)
             actual = file_digest(dest)
             if actual != digest:
                 annotation(
@@ -429,17 +434,17 @@ def extract_layer(layer: Path, roots: ExtractionRoots) -> int:
     would either fail or escape the root. Directory entries carry no content
     either; directories are created for the files placed in them.
     """
-    with layer.open("rb") as handle:
-        magic = handle.read(4)
     proc = None
-    if magic == ZSTD_MAGIC:
-        proc = subprocess.Popen(["zstd", "-dcq", "--", str(layer)], stdout=subprocess.PIPE)
-        archive = tarfile.open(fileobj=proc.stdout, mode="r|")
-    else:
-        archive = tarfile.open(str(layer), mode="r|*")
-
+    archive = None
     files = 0
     try:
+        with layer.open("rb") as handle:
+            magic = handle.read(4)
+        if magic == ZSTD_MAGIC:
+            proc = subprocess.Popen(["zstd", "-dcq", "--", str(layer)], stdout=subprocess.PIPE)
+            archive = tarfile.open(fileobj=proc.stdout, mode="r|")
+        else:
+            archive = tarfile.open(str(layer), mode="r|*")
         for member in archive:
             if not member.isfile():
                 continue
@@ -457,7 +462,8 @@ def extract_layer(layer: Path, roots: ExtractionRoots) -> int:
     except (tarfile.TarError, EOFError, OSError, ValueError) as exc:
         raise ScanError(f"Could not unpack layer: {exc}") from exc
     finally:
-        archive.close()
+        if archive is not None:
+            archive.close()
         if proc is not None:
             if proc.stdout is not None:
                 proc.stdout.close()
@@ -508,38 +514,51 @@ def run_trivy(scan_root: Path, policy: Path, work: Path) -> dict:
         report.unlink(missing_ok=True)
 
 
+def stage_blob(blob: Blob, source: Path, scan_root: Path) -> list[Path]:
+    """Place a blob's content under an empty scan_root and return the directories to scan."""
+    shutil.rmtree(scan_root, ignore_errors=True)
+    scan_root.mkdir(parents=True)
+    if blob.is_tar_layer:
+        roots = ExtractionRoots(scan_root)
+        files = extract_layer(source, roots)
+        extra = f", {len(roots.roots) - 1} extra root(s) for duplicate paths" if len(roots.roots) > 1 else ""
+        log(f"    unpacked {files} file(s){extra}")
+        return roots.roots
+    # Configs, cache configs and attestations are JSON. An image config
+    # carries ENV, labels and RUN history, including build arguments.
+    link_or_copy(source, scan_root / "blob.json")
+    return [scan_root]
+
+
 def scan_blob(blob: Blob, policy: Path, work: Path, local_blobs: LocalBlobs) -> list[Finding]:
     download_dir = work / "download"
     scan_root = work / "root"
-    for path in (download_dir, scan_root):
-        shutil.rmtree(path, ignore_errors=True)
-        path.mkdir(parents=True)
-    reports = []
+    shutil.rmtree(download_dir, ignore_errors=True)
+    download_dir.mkdir(parents=True)
+    scan_roots = None
     try:
         source = local_blobs.get(blob.digest)
-        is_temp_download = source is None
-        if source is None:
+        if source is not None:
+            log("    using the local blob")
+            try:
+                scan_roots = stage_blob(blob, source, scan_root)
+            except (ScanError, OSError) as exc:
+                # A local read or disk error must not decide the result; retry
+                # from the registry, where a genuinely bad blob fails again.
+                local_blobs.disable(f"Could not read local blob {blob.digest} ({exc})")
+        if scan_roots is None:
             source = download_dir / "blob"
             download_blob(blob, source)
-        else:
-            log("    using the local blob")
-        if blob.is_tar_layer:
-            roots = ExtractionRoots(scan_root)
-            files = extract_layer(source, roots)
-            if is_temp_download:
-                source.unlink()
-            extra = f", {len(roots.roots) - 1} extra root(s) for duplicate paths" if len(roots.roots) > 1 else ""
-            log(f"    unpacked {files} file(s){extra}")
-            scan_roots = roots.roots
-        else:
-            # Configs, cache configs and attestations are JSON. An image config
-            # carries ENV, labels and RUN history, including build arguments.
-            shutil.copyfile(source, scan_root / "blob.json")
-            if is_temp_download:
+            try:
+                scan_roots = stage_blob(blob, source, scan_root)
+                if blob.is_tar_layer:
+                    source.unlink()
+            except OSError as exc:
+                raise ScanError(f"Could not prepare the blob for scanning: {exc}") from exc
+            if not blob.is_tar_layer:
                 # Cache exports lack image configs; keep the small verified
                 # copy so a locally built image can still be scanned locally.
                 local_blobs.adopt(source, blob.digest)
-            scan_roots = [scan_root]
         reports = [run_trivy(root, policy, work) for root in scan_roots]
     finally:
         shutil.rmtree(download_dir, ignore_errors=True)

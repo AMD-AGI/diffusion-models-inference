@@ -26,8 +26,8 @@ vulnerabilities and misconfigurations are reported only.
    used only if its SHA-256 matches the expected digest; anything missing or
    mismatched is downloaded as usual. An image whose blobs are all local is
    given to `trivy image` as an OCI layout instead of a registry reference.
-   A filesystem error in the local copy stops its use for the rest of the
-   scan, and an image whose local scan fails is scanned again from the
+   A read or filesystem error in the local copy stops its use for the rest of
+   the scan, and the affected blob or image is scanned again from the
    registry.
    The local cache mode depends on free space in `RUNNER_TEMP`, checked once
    before the builds:
