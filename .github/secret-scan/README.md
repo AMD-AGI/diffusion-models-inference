@@ -12,7 +12,7 @@ vulnerabilities and misconfigurations are reported only.
    drops job outputs containing the Docker Hub organization, a secret.
 2. A `Trivy scan and promote` step at the end of the same build job
    ([`.github/actions/secret-scan`](../actions/secret-scan/action.yml))
-   downloads every config and layer blob by digest, verifies it, unpacks it
+   fetches every config and layer blob by digest, verifies it, unpacks it
    and runs `trivy fs --scanners secret` with
    [`trivy-secret.yaml`](trivy-secret.yaml). Files deleted by later layers,
    `ENV` values, `.git` contents and `mode=max` cache-only stages are all
@@ -26,13 +26,18 @@ vulnerabilities and misconfigurations are reported only.
    used only if its SHA-256 matches the expected digest; anything missing or
    mismatched is downloaded as usual. An image whose blobs are all local is
    given to `trivy image` as an OCI layout instead of a registry reference.
-   A read or filesystem error in the local copy stops its use for the rest of
-   the scan, and the affected blob or image is scanned again from the
-   registry.
+   The scan log reports how many blobs came from the local export
+   (`Verified local export blobs: X/Y`).
+
+   A read, unpack or filesystem error on the local copy stops its use for the
+   rest of the scan, and the affected blob is downloaded instead. If
+   `trivy image` fails on a local layout, the same digest is scanned again
+   from the registry.
+
    The local cache mode depends on free space in `RUNNER_TEMP`, checked once
    before the builds:
 
-   | Free space | Core build, `export_docker_cache=true` | Core build, `export_docker_cache=false` | Untuned build |
+   | Free space | Core build, `export_docker_cache=true` | Core build, `export_docker_cache=false` | Untuned build (xDiT only) |
    |---|---|---|---|
    | 200 GB or more | `mode=max` | `mode=min` | `mode=min` |
    | 100–199 GB | `mode=min` | `mode=min` | `mode=min` |
