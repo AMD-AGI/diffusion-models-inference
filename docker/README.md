@@ -42,6 +42,29 @@ GPU_ARCHS='gfx942;gfx950' AITER_AOT_IMPORT=1 AITER_JIT_DIR=/tmp/aiter-prebuild \
     python docker/prebuild_aiter.py --profile minimal module_mha_v4_quant
 ```
 
+#### Develop AITER in the image
+
+The prebuilt libraries are in `/app/external/aiter/aiter/jit/`, and AITER loads
+them in place of a new build. When you change the AITER sources or check out
+a different AITER commit in the container, the libraries become stale:
+
+- AITER's `.gitignore` excludes `*.so`, so `git status` does not show the
+  libraries, `git clean -fd` does not remove them, and `git checkout` keeps them.
+- `AITER_REBUILD=1` does not rebuild all of them. The CK attention fallbacks
+  (`mha_fwd_*` and `mha_varlen_fwd_*`) select their build through a generator
+  function, which skips the rebuild check. `module_rmsnorm` and the assembly
+  GEMMs load through ctypes and build only when the library is missing.
+
+Thus, after you change the AITER sources or commit, remove the prebuilt
+libraries before you run a workload:
+
+```sh
+rm /app/external/aiter/aiter/jit/*.so
+```
+
+If you set `AITER_JIT_DIR` at runtime, AITER loads and builds libraries in that
+directory and does not use the prebuilt libraries.
+
 ### Build framework images in CI
 
 Pushes to `main` build xDiT only, with the same path exclusions as before.
@@ -177,8 +200,9 @@ environment variables `ROCM_WHEEL_CONSTRAINTS`, `ROCM_WHEEL_BUILD_INFO`, and
 `ROCM_WHEEL_THEROCK_MANIFEST` give these paths, and the record-image-versions
 action copies the files into the versions artifact.
 
-During the build, a build argument (`ARG PIP_CONSTRAINT` in `core_base`) applies
-the constraints file to the `pip` runs in `core_base` and `final`. Thus AITER,
+During the build, a build argument (`ARG PIP_CONSTRAINT` in `aiter`) applies
+the constraints file to the `pip` runs in `aiter`, `build_aiter_modules`, `core`,
+and `final`. Thus AITER,
 diffusers, xDiT, and other dependencies cannot replace torch, Triton, or the
 ROCm wheels. `install_rocm_wheels --check` after the package installs in
 `final` makes sure of this. The published image does not set
@@ -197,11 +221,14 @@ ENV PIP_CONSTRAINT="${ROCM_WHEEL_CONSTRAINTS}"
 
 | Target | Contents | Use |
 | --- | --- | --- |
-| `rocm_sdk` | ROCm SDK (`rocm-sdk-core`, `-libraries`, `-devel`, `rocm-profiler`, and device wheels for each arch in `ROCM_GFX_TARGETS`), torch, torchvision, torchaudio, Triton. `/opt/rocm` links to the devel tree | Parent of `build_mori` and `core_base` |
+| `rocm_sdk` | ROCm SDK (`rocm-sdk-core`, `-libraries`, `-devel`, `rocm-profiler`, and device wheels for each arch in `ROCM_GFX_TARGETS`), torch, torchvision, torchaudio, Triton. `/opt/rocm` links to the devel tree | Parent of `build_mori` and `aiter` |
 
-`build_mori` builds the MORI wheel from `rocm_sdk` without UMBP, and `core_base`
-installs it after AITER. MORI provides the symmetric memory behind AITER's
-intranode attention A2A. `core` adds the libraries from `build_aiter_modules` to `core_base`.
+`aiter` installs AITER on `rocm_sdk`. `build_aiter_modules` and `core` both
+start from `aiter`, so the AITER prebuild does not wait for the FFmpeg and MORI
+builds. `build_mori` builds the MORI wheel from `rocm_sdk` without UMBP.
+`core` adds the FFmpeg runtime, installs the MORI wheel, and copies the
+libraries from `build_aiter_modules`. MORI provides the symmetric memory behind
+AITER's intranode attention A2A.
 `final` installs rocprofiler-compute's Python requirements.
 
 ```sh

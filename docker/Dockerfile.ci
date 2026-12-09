@@ -32,6 +32,10 @@ ARG TORCHAUDIO_VERSION="2.11.0.3"
 ARG MORI_COMMIT="01de777c122923bacc6f0f50dedfe94a240435b0"
 # final image arguments
 ARG AITER_COMMIT="ea5253321f83fda509181281043383d234718ba9"
+# AITER_PREBUILD_PROFILE selects the AITER modules that build_aiter_modules
+# prebuilds: "default", or "minimal" without the BF16 CK attention fallbacks.
+# docker/README.md ("Prebuild AITER modules") gives the module lists.
+ARG AITER_PREBUILD_PROFILE="default"
 ARG LONGCONTEXTATTENTION_COMMIT="631bdfd"
 ARG DIFFUSERS_COMMIT="51349f7ac2da4853852efdc1befc92669946e68a"
 ARG DISTVAE_COMMIT="dce484185dc11d7406076117771e36acd796aa6a"
@@ -217,12 +221,41 @@ RUN python3 /usr/local/libexec/collect_image_licenses.py \
     --fail-on-missing-git-license \
     --required-git-depth 0
 
-FROM rocm_sdk AS core_base
+# AITER needs only the ROCm SDK and torch. This stage does not depend on the
+# FFmpeg and MORI builders, so BuildKit builds it in parallel with them, and
+# changes in these builders do not invalidate the AITER install and prebuild.
+FROM rocm_sdk AS aiter
 ARG AITER_COMMIT
 # Keep the ROCm wheels pinned in the pip runs of this stage and of the stages
-# that start FROM core (final). An ARG is not kept in the image, so users and
-# downstream images get no pin from it.
+# that start FROM it (build_aiter_modules, core, and final). An ARG is not kept
+# in the image, so users and downstream images get no pin from it.
 ARG PIP_CONSTRAINT="${ROCM_WHEEL_CONSTRAINTS}"
+# install aiter
+WORKDIR /app/external
+# Keep the Triton wheel that torch pins; otherwise AITER's setup.py would
+# uninstall it and pull a wheel from pypi.amd.com (see
+# https://github.com/ROCm/aiter/pull/3161). No-op on AITER_COMMIT pins predating
+# that PR, but safe and forward-compatible.
+ENV AITER_USE_SYSTEM_TRITON=1
+# PIP_NO_CACHE_DIR, because --no-cache-dir does not reach the pip subprocess
+# that installs AITER's build-system requirements into the isolated build env.
+RUN --mount=type=bind,source=patches,target=/patches \
+    git clone https://github.com/ROCm/aiter.git && \
+    cd aiter && \
+    git reset --hard ${AITER_COMMIT} && \
+    git apply /patches/aiter_mha_functional_varlen.patch && \
+    git submodule update --init --recursive && \
+    pip install --no-cache-dir -r requirements.txt && \
+    PIP_NO_CACHE_DIR=1 pip install -e .
+
+FROM aiter AS build_aiter_modules
+ARG ROCM_GFX_TARGETS
+ARG AITER_PREBUILD_PROFILE
+RUN --mount=type=bind,source=docker/prebuild_aiter.py,target=/tmp/prebuild_aiter.py \
+    GPU_ARCHS="${ROCM_GFX_TARGETS}" AITER_AOT_IMPORT=1 AITER_JIT_DIR=/prebuilt \
+    python /tmp/prebuild_aiter.py --profile "${AITER_PREBUILD_PROFILE}" && rm -rf /prebuilt/build
+
+FROM aiter AS core
 # Runtime libs for FFmpeg.
 RUN apt-get update -qq && apt-get -y install --no-install-recommends \
   libaom3 \
@@ -255,39 +288,15 @@ ENV TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL=0
 # that, so compiled Attention A2A runs fail in CI. Keep the warning everywhere.
 # Remove when XDIT_COMMIT includes xdit-project/xDiT#1129.
 ENV TORCHINDUCTOR_ERROR_ON_CUSTOM_OP_ALIASING=0
-# install aiter
-WORKDIR /app/external
-# Keep the Triton wheel that torch pins; otherwise AITER's setup.py would
-# uninstall it and pull a wheel from pypi.amd.com (see
-# https://github.com/ROCm/aiter/pull/3161). No-op on AITER_COMMIT pins predating
-# that PR, but safe and forward-compatible.
-ENV AITER_USE_SYSTEM_TRITON=1
-# PIP_NO_CACHE_DIR, because --no-cache-dir does not reach the pip subprocess
-# that installs AITER's build-system requirements into the isolated build env.
-RUN --mount=type=bind,source=patches,target=/patches \
-    git clone https://github.com/ROCm/aiter.git && \
-    cd aiter && \
-    git reset --hard ${AITER_COMMIT} && \
-    git apply /patches/aiter_mha_functional_varlen.patch && \
-    git submodule update --init --recursive && \
-    pip install --no-cache-dir -r requirements.txt && \
-    PIP_NO_CACHE_DIR=1 pip install -e .
 RUN --mount=type=bind,from=build_mori,source=/wheel,target=/mori-wheel \
     pip install --no-cache-dir /mori-wheel/*.whl
 # Held in core rather than final so that no stage downstream of core has an edge
 # back into a builder stage.
 COPY --from=ffmpeg_builder /ffmpeg/license-evidence /opt/license-evidence/ffmpeg-build-sources
 COPY --from=evidence_mori /evidence/mori /opt/license-evidence/mori-build-sources
-
-FROM core_base AS build_aiter_modules
-ARG ROCM_GFX_TARGETS
-ARG AITER_PREBUILD_PROFILE=default
-RUN --mount=type=bind,source=docker/prebuild_aiter.py,target=/tmp/prebuild_aiter.py \
-    GPU_ARCHS="${ROCM_GFX_TARGETS}" AITER_AOT_IMPORT=1 AITER_JIT_DIR=/prebuilt \
-    python /tmp/prebuild_aiter.py --profile "${AITER_PREBUILD_PROFILE}" && rm -rf /prebuilt/build
-
-FROM core_base AS core
-COPY --from=build_aiter_modules /prebuilt/*.so /app/external/aiter/aiter/jit/
+# The prebuilt AITER libraries. With --link, a change in the layers above does
+# not invalidate this layer.
+COPY --link --from=build_aiter_modules /prebuilt/*.so /app/external/aiter/aiter/jit/
 
 FROM core AS final
 ARG LONGCONTEXTATTENTION_COMMIT
