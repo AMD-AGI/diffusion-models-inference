@@ -14,7 +14,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .databases import FIND_SUFFIX, PERF_SUFFIX, DatabaseIdentity, diff_pairs, load_pair, merge_pairs, validate_pair
+from .databases import (
+    FIND_SUFFIX,
+    PERF_SUFFIX,
+    DatabaseIdentity,
+    diff_pairs,
+    load_pair,
+    merge_pairs,
+    read_records,
+    validate_pair,
+)
 from .executor import TuningTask, device_ids, execute_tasks
 from .identity import Identity, collect_identity
 from .planner import build_plan, tuning_commands
@@ -203,6 +212,21 @@ def run_tuning(options: RunOptions) -> tuple[int, dict[str, Any]]:
     failed = [result for result in results if not result.succeeded]
     if failed:
         errors.append(f"{len(failed)} MIOpen tuning commands failed")
+
+    retried = [result for result in results if result.first_attempt is not None]
+    if retried:
+        retry_keys = {result.task.problem["find_db_key"] for result in retried}
+        recovered = set()
+        for directory in {result.db_directory for result in retried}:
+            # Count worker output before the merge can restore keys from the base DB.
+            path = identity.path(directory, FIND_SUFFIX)
+            if path.is_file():
+                recovered.update(retry_keys.intersection(read_records(path).records))
+        arch = os.environ.get("ARCH") or identity.db_prefix
+        warnings.append(
+            f"{arch} used the MIOpen workspace retry. Shapes retried: {len(retried)}. "
+            f"FindDb rows recovered: {len(recovered)}. https://github.com/ROCm/rocm-libraries/issues/15227"
+        )
 
     db_base = options.output_dir / "db" / "base"
     merged = options.output_dir / "db" / "merged"

@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from miopen_tuning.databases import DatabaseIdentity, read_records
 from miopen_tuning.runner import RunOptions, run_tuning
@@ -153,13 +154,15 @@ class RunnerTest(unittest.TestCase):
 
     def test_missing_find_record_warns_with_bug_report_details(self):
         workloads = self.root / "workloads.txt"
-        workloads.write_text(f"{GOOD}\n{NO_FIND_RECORD}\n")
+        recovered = GOOD.replace("-n 1 ", "-n 6 ")
+        workloads.write_text(f"{recovered}\n{NO_FIND_RECORD}\n")
 
         exit_code, report = run_tuning(self.options([workloads]))
 
         self.assertEqual(exit_code, 0, report["errors"])
         self.assertEqual(report["status"], "passed")
-        self.assertEqual(len(report["warnings"]), 1)
+        self.assertEqual(len(report["warnings"]), 2)
+        self.assertIn("Shapes retried: 2. FindDb rows recovered: 1.", " ".join(report["warnings"]))
         [entry] = report["db"]["missing_find_records"]
         self.assertEqual(entry["command"], NO_FIND_RECORD)
         self.assertTrue((self.root / "run" / entry["log_dir"] / "stderr.log").is_file())
@@ -210,6 +213,24 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(report["tuning"]["failed"], 1)
         self.assertEqual(report["tuning"]["results"][0]["exit_code"], 7)
         self.assertFalse(report["db"]["installed"])
+        self.assertIn("Shapes retried: 1. FindDb rows recovered: 0.", " ".join(report["warnings"]))
+
+    def test_successful_retry_warns_in_summary_and_annotations(self):
+        workloads = self.root / "workloads.txt"
+        workloads.write_text(GOOD.replace("-n 1 ", "-n 6 ") + "\n")
+        with patch.dict("os.environ", {"ARCH": "gfx950"}):
+            exit_code, report = run_tuning(self.options([workloads]))
+
+        self.assertEqual(exit_code, 0, report["errors"])
+        [warning] = report["warnings"]
+        self.assertIn("gfx950", warning)
+        self.assertIn("Shapes retried: 1. FindDb rows recovered: 1.", warning)
+        self.assertIn("https://github.com/ROCm/rocm-libraries/issues/15227", warning)
+        self.assertIn(warning, (self.root / "run" / "summary.md").read_text())
+        self.assertEqual(
+            (self.root / "run" / "annotations.txt").read_text().splitlines(),
+            [f"::warning title=MIOpen tuning::{warning}"],
+        )
 
     def test_perf_record_served_by_system_db_does_not_block(self):
         workloads = self.root / "workloads.txt"
