@@ -23,11 +23,17 @@ Targets are a JSON file holding a list of objects with ``name``, ``source`` (a
 ``repo@sha256:...`` reference), ``image_scan`` (whether to run the image
 scanners), and ``promote`` (destination tags that receive the scanned digest
 once every target has passed).
+
+``--local-blobs`` optionally names a local BuildKit export (an OCI layout or
+``type=local`` cache) of the same build. Blobs found there are used once their
+digest checks out, instead of being downloaded again.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -84,6 +90,22 @@ class Blob:
 
 
 @dataclass
+class ImageSource:
+    """An image manifest to scan, read from a local OCI layout when one is available."""
+
+    reference: str
+    layout: Path | None = None
+
+    @property
+    def trivy_args(self) -> list[str]:
+        return ["--input", str(self.layout)] if self.layout else [self.reference]
+
+    @property
+    def location(self) -> str:
+        return "local blobs" if self.layout else "the registry"
+
+
+@dataclass
 class Finding:
     blob: Blob
     path: str
@@ -119,7 +141,9 @@ def split_reference(ref: str) -> tuple[str, str]:
     return repo, digest
 
 
-def fetch_manifest(repo: str, digest: str) -> dict:
+# Manifests are fetched by digest and verified, so each is fetched only once.
+@functools.cache
+def fetch_manifest_bytes(repo: str, digest: str) -> bytes:
     result = run(["crane", "manifest", f"{repo}@{digest}"], capture_output=True)
     if result.returncode != 0:
         stderr = result.stderr.decode(errors="replace").strip()
@@ -127,7 +151,16 @@ def fetch_manifest(repo: str, digest: str) -> dict:
     actual = "sha256:" + hashlib.sha256(result.stdout).hexdigest()
     if actual != digest:
         raise ScanError(f"Manifest digest mismatch for {repo}: expected {digest}, got {actual}")
-    return json.loads(result.stdout)
+    return result.stdout
+
+
+def fetch_manifest(repo: str, digest: str) -> dict:
+    return json.loads(fetch_manifest_bytes(repo, digest))
+
+
+def manifest_blobs(manifest: dict) -> list[dict]:
+    # An image without layers may have "layers": null.
+    return [manifest["config"], *(manifest.get("layers") or [])]
 
 
 def image_manifests(repo: str, root_digest: str) -> list[tuple[str, str]]:
@@ -192,7 +225,7 @@ def collect_blobs(name: str, source: str, blobs: dict[str, Blob]) -> None:
             continue
         if media_type and media_type not in MANIFEST_TYPES:
             raise ScanError(f"Unsupported manifest type {media_type!r} for {repo}@{digest}")
-        for descriptor in [manifest["config"], *manifest.get("layers", [])]:
+        for descriptor in manifest_blobs(manifest):
             blob_digest = descriptor.get("digest", "")
             if not DIGEST_RE.match(blob_digest):
                 raise ScanError(f"Unsupported blob digest {blob_digest!r} in {repo}@{digest}")
@@ -227,6 +260,124 @@ def download_blob(blob: Blob, dest: Path) -> None:
     actual = "sha256:" + hasher.hexdigest()
     if actual != blob.digest:
         raise ScanError(f"Blob digest mismatch: expected {blob.digest}, got {actual}")
+
+
+def file_digest(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            hasher.update(chunk)
+    return "sha256:" + hasher.hexdigest()
+
+
+def link_or_copy(source: Path, dest: Path) -> None:
+    """Hard-link a file, which needs no free space, or copy it when linking is not possible."""
+    try:
+        os.link(source, dest)
+    except OSError as exc:
+        log(f"    hard link unavailable; copying instead ({exc})")
+        shutil.copyfile(source, dest)
+
+
+class LocalBlobs:
+    """An OCI layout of blobs taken from a local BuildKit export.
+
+    A blob enters the layout only once its local copy hashes to the expected
+    digest; blobs the export lacks are downloaded from the registry instead.
+    When every blob of an image is in the layout, Trivy scans the layout
+    rather than pulling the image from the registry again. Any filesystem
+    error disables the layout, and the rest of the scan uses the registry.
+    """
+
+    def __init__(self, root: Path, export: Path | None) -> None:
+        self.root = root
+        self.blob_dir = root / "blobs" / "sha256"
+        self.export_dir = export / "blobs" / "sha256" if export else None
+        self.verified_export_blobs: set[str] = set()
+        self.layout_available = True
+        try:
+            self.blob_dir.mkdir(parents=True)
+            (root / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}\n')
+            if self.export_dir and not self.export_dir.is_dir():
+                annotation(
+                    "warning", f"No local blobs at {self.export_dir}; downloading from the registry", "Local blobs"
+                )
+                self.export_dir = None
+        except OSError as exc:
+            self.disable(f"Could not initialize the local OCI layout ({exc})")
+
+    def disable(self, reason: str) -> None:
+        self.layout_available = False
+        annotation("warning", f"{reason}; using the registry for the rest of the scan", "Local blobs")
+
+    def path(self, digest: str) -> Path:
+        return self.blob_dir / digest.removeprefix("sha256:")
+
+    def get(self, digest: str) -> Path | None:
+        """Return the verified local copy of a blob, or None to download it."""
+        if not self.layout_available:
+            return None
+        dest = self.path(digest)
+        try:
+            if dest.is_file():
+                return dest
+            source = self.export_dir / dest.name if self.export_dir else None
+            if source is None or not source.is_file():
+                return None
+            link_or_copy(source, dest)
+            actual = file_digest(dest)
+            if actual != digest:
+                annotation(
+                    "warning",
+                    f"Local blob {source} does not match {digest} ({actual}); downloading it from the registry",
+                    "Local blobs",
+                )
+                dest.unlink()
+                return None
+        except OSError as exc:
+            # A partial copy is never read once the layout is disabled, so
+            # removing it only frees space.
+            with contextlib.suppress(OSError):
+                dest.unlink(missing_ok=True)
+            self.disable(f"Could not use local blob {digest} ({exc})")
+            return None
+        self.verified_export_blobs.add(digest)
+        return dest
+
+    def adopt(self, path: Path, digest: str) -> None:
+        """Move a blob already verified against its digest into the layout."""
+        if not self.layout_available:
+            return
+        try:
+            path.rename(self.path(digest))
+        except OSError as exc:
+            self.disable(f"Could not add blob {digest} to the local OCI layout ({exc})")
+
+    def prepare_image_layout(self, repo: str, digest: str) -> Path | None:
+        """Write the image manifest and point index.json at it if all of its blobs are present."""
+        if not self.layout_available:
+            return None
+        raw = fetch_manifest_bytes(repo, digest)
+        manifest = json.loads(raw)
+        try:
+            if not all(self.path(descriptor["digest"]).is_file() for descriptor in manifest_blobs(manifest)):
+                return None
+            self.path(digest).write_bytes(raw)
+            descriptor = {
+                "mediaType": manifest.get("mediaType") or "application/vnd.oci.image.manifest.v1+json",
+                "digest": digest,
+                "size": len(raw),
+            }
+            index = {
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "manifests": [descriptor],
+            }
+            (self.root / "index.json").write_text(json.dumps(index) + "\n")
+        except OSError as exc:
+            self.disable(f"Could not prepare the local OCI layout for {digest} ({exc})")
+            return None
+        return self.root
 
 
 def safe_relative_path(name: str) -> PurePosixPath | None:
@@ -283,17 +434,17 @@ def extract_layer(layer: Path, roots: ExtractionRoots) -> int:
     would either fail or escape the root. Directory entries carry no content
     either; directories are created for the files placed in them.
     """
-    with layer.open("rb") as handle:
-        magic = handle.read(4)
     proc = None
-    if magic == ZSTD_MAGIC:
-        proc = subprocess.Popen(["zstd", "-dcq", "--", str(layer)], stdout=subprocess.PIPE)
-        archive = tarfile.open(fileobj=proc.stdout, mode="r|")
-    else:
-        archive = tarfile.open(str(layer), mode="r|*")
-
+    archive = None
     files = 0
     try:
+        with layer.open("rb") as handle:
+            magic = handle.read(4)
+        if magic == ZSTD_MAGIC:
+            proc = subprocess.Popen(["zstd", "-dcq", "--", str(layer)], stdout=subprocess.PIPE)
+            archive = tarfile.open(fileobj=proc.stdout, mode="r|")
+        else:
+            archive = tarfile.open(str(layer), mode="r|*")
         for member in archive:
             if not member.isfile():
                 continue
@@ -311,7 +462,8 @@ def extract_layer(layer: Path, roots: ExtractionRoots) -> int:
     except (tarfile.TarError, EOFError, OSError, ValueError) as exc:
         raise ScanError(f"Could not unpack layer: {exc}") from exc
     finally:
-        archive.close()
+        if archive is not None:
+            archive.close()
         if proc is not None:
             if proc.stdout is not None:
                 proc.stdout.close()
@@ -362,28 +514,51 @@ def run_trivy(scan_root: Path, policy: Path, work: Path) -> dict:
         report.unlink(missing_ok=True)
 
 
-def scan_blob(blob: Blob, policy: Path, work: Path) -> list[Finding]:
+def stage_blob(blob: Blob, source: Path, scan_root: Path) -> list[Path]:
+    """Place a blob's content under an empty scan_root and return the directories to scan."""
+    shutil.rmtree(scan_root, ignore_errors=True)
+    scan_root.mkdir(parents=True)
+    if blob.is_tar_layer:
+        roots = ExtractionRoots(scan_root)
+        files = extract_layer(source, roots)
+        extra = f", {len(roots.roots) - 1} extra root(s) for duplicate paths" if len(roots.roots) > 1 else ""
+        log(f"    unpacked {files} file(s){extra}")
+        return roots.roots
+    # Configs, cache configs and attestations are JSON. An image config
+    # carries ENV, labels and RUN history, including build arguments.
+    link_or_copy(source, scan_root / "blob.json")
+    return [scan_root]
+
+
+def scan_blob(blob: Blob, policy: Path, work: Path, local_blobs: LocalBlobs) -> list[Finding]:
     download_dir = work / "download"
     scan_root = work / "root"
-    for path in (download_dir, scan_root):
-        shutil.rmtree(path, ignore_errors=True)
-        path.mkdir(parents=True)
-    reports = []
+    shutil.rmtree(download_dir, ignore_errors=True)
+    download_dir.mkdir(parents=True)
+    scan_roots = None
     try:
-        downloaded = download_dir / "blob"
-        download_blob(blob, downloaded)
-        if blob.is_tar_layer:
-            roots = ExtractionRoots(scan_root)
-            files = extract_layer(downloaded, roots)
-            downloaded.unlink()
-            extra = f", {len(roots.roots) - 1} extra root(s) for duplicate paths" if len(roots.roots) > 1 else ""
-            log(f"    unpacked {files} file(s){extra}")
-            scan_roots = roots.roots
-        else:
-            # Configs, cache configs and attestations are JSON. An image config
-            # carries ENV, labels and RUN history, including build arguments.
-            downloaded.rename(scan_root / "blob.json")
-            scan_roots = [scan_root]
+        source = local_blobs.get(blob.digest)
+        if source is not None:
+            log("    using the local blob")
+            try:
+                scan_roots = stage_blob(blob, source, scan_root)
+            except (ScanError, OSError) as exc:
+                # A local read or disk error must not decide the result; retry
+                # from the registry, where a genuinely bad blob fails again.
+                local_blobs.disable(f"Could not read local blob {blob.digest} ({exc})")
+        if scan_roots is None:
+            source = download_dir / "blob"
+            download_blob(blob, source)
+            try:
+                scan_roots = stage_blob(blob, source, scan_root)
+                if blob.is_tar_layer:
+                    source.unlink()
+            except OSError as exc:
+                raise ScanError(f"Could not prepare the blob for scanning: {exc}") from exc
+            if not blob.is_tar_layer:
+                # Cache exports lack image configs; keep the small verified
+                # copy so a locally built image can still be scanned locally.
+                local_blobs.adopt(source, blob.digest)
         reports = [run_trivy(root, policy, work) for root in scan_roots]
     finally:
         shutil.rmtree(download_dir, ignore_errors=True)
@@ -423,13 +598,16 @@ def image_report_counts(report: dict) -> dict[str, int]:
 
 def scan_image_manifest(
     name: str,
-    reference: str,
+    image: ImageSource,
     platform: str,
+    *,
     policy: Path,
     work: Path,
     trivy_cache: Path,
     report_dir: Path,
 ) -> dict:
+    reference = image.reference
+    log(f"Scanning image {name} ({platform}) from {image.location}: {reference}")
     report_path = report_dir / f"{hashlib.sha256((name + reference).encode()).hexdigest()[:16]}.json"
     report_path.unlink(missing_ok=True)
     result = run(
@@ -458,7 +636,7 @@ def scan_image_manifest(
             "--quiet",
             "--skip-version-check",
             "--disable-telemetry",
-            reference,
+            *image.trivy_args,
         ],
         capture_output=True,
         cwd=work,
@@ -506,6 +684,20 @@ def scan_image_manifest(
         "report": report_path.name,
         "table_report": table_path.name if converted.returncode == 0 else None,
     }
+
+
+def scan_image(name: str, image: ImageSource, platform: str, **options: Path) -> dict:
+    """Scan an image manifest, retrying the same digest from the registry if its local layout fails."""
+    if image.layout:
+        try:
+            return scan_image_manifest(name, image, platform, **options)
+        except ScanError as exc:
+            annotation(
+                "warning",
+                f"{name} ({platform}): scanning local blobs failed ({exc}); retrying from the registry",
+                "Local blobs",
+            )
+    return scan_image_manifest(name, ImageSource(image.reference), platform, **options)
 
 
 def trivy_version() -> str:
@@ -584,15 +776,18 @@ def command_scan(args: argparse.Namespace) -> int:
     trivy_cache = work / "trivy-image-cache"
     trivy_cache.mkdir()
     try:
+        local_blobs = LocalBlobs(work / "local-blobs", Path(args.local_blobs) if args.local_blobs else None)
         for index, blob in enumerate(blobs.values(), start=1):
             log(f"[{index}/{len(blobs)}] {blob.digest} ({blob.media_type or 'unknown type'})")
             try:
-                blob_findings = scan_blob(blob, policy, work)
+                blob_findings = scan_blob(blob, policy, work, local_blobs)
             except ScanError as exc:
                 errors.append(f"{blob.digest}: {exc}")
                 annotation("error", f"{blob.digest}: {exc}", "Secret scan error")
                 continue
             findings.extend(blob_findings)
+        if args.local_blobs:
+            log(f"Verified local export blobs: {len(local_blobs.verified_export_blobs)}/{len(blobs)}")
         for target in targets:
             if not target["image_scan"]:
                 continue
@@ -604,11 +799,16 @@ def command_scan(args: argparse.Namespace) -> int:
                 annotation("warning", f"{target['name']}: {exc}", "Trivy image scan error")
                 continue
             for digest, platform in manifests:
-                reference = f"{repo}@{digest}"
-                log(f"Scanning image {target['name']} ({platform}): {reference}")
                 try:
-                    image_result = scan_image_manifest(
-                        target["name"], reference, platform, policy, work, trivy_cache, report_dir
+                    image = ImageSource(f"{repo}@{digest}", local_blobs.prepare_image_layout(repo, digest))
+                    image_result = scan_image(
+                        target["name"],
+                        image,
+                        platform,
+                        policy=policy,
+                        work=work,
+                        trivy_cache=trivy_cache,
+                        report_dir=report_dir,
                     )
                 except ScanError as exc:
                     image_errors.append(f"{target['name']} ({platform}): {exc}")
@@ -821,6 +1021,7 @@ def main() -> int:
     scan.add_argument("--expected-trivy-version", default="")
     scan.add_argument("--report-dir", default="", help="Directory for Trivy reports and scan summary")
     scan.add_argument("--work-dir", default="")
+    scan.add_argument("--local-blobs", default="", help="Local BuildKit export to read verified blobs from")
     scan.set_defaults(func=command_scan)
 
     promote = sub.add_parser("promote", help="Copy scanned digests to their destination tags")

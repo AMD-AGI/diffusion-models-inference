@@ -12,7 +12,7 @@ vulnerabilities and misconfigurations are reported only.
    drops job outputs containing the Docker Hub organization, a secret.
 2. A `Trivy scan and promote` step at the end of the same build job
    ([`.github/actions/secret-scan`](../actions/secret-scan/action.yml))
-   downloads every config and layer blob by digest, verifies it, unpacks it
+   fetches every config and layer blob by digest, verifies it, unpacks it
    and runs `trivy fs --scanners secret` with
    [`trivy-secret.yaml`](trivy-secret.yaml). Files deleted by later layers,
    `ENV` values, `.git` contents and `mode=max` cache-only stages are all
@@ -20,6 +20,33 @@ vulnerabilities and misconfigurations are reported only.
    secrets and misconfigurations, limited to HIGH and CRITICAL severity and
    OS/library packages; unfixed vulnerabilities are ignored. Cache targets
    receive the all-blob secret scan only.
+
+   The ROCm framework builds also write a local `type=local` BuildKit cache
+   that the scan reads blobs from instead of downloading them. A local blob is
+   used only if its SHA-256 matches the expected digest; anything missing or
+   mismatched is downloaded as usual. An image whose blobs are all local is
+   given to `trivy image` as an OCI layout instead of a registry reference.
+   The scan log reports how many blobs came from the local export
+   (`Verified local export blobs: X/Y`).
+
+   A read, unpack or filesystem error on the local copy stops its use for the
+   rest of the scan, and the affected blob is downloaded instead. If
+   `trivy image` fails on a local layout, the same digest is scanned again
+   from the registry.
+
+   The local cache mode depends on free space in `RUNNER_TEMP`, checked once
+   before the builds:
+
+   | Free space | Core build, `export_docker_cache=true` | Core build, `export_docker_cache=false` | Untuned build (xDiT only) |
+   |---|---|---|---|
+   | 200 GB or more | `mode=max` | `mode=min` | `mode=min` |
+   | 100–199 GB | `mode=min` | `mode=min` | `mode=min` |
+   | Under 100 GB | none | none | none |
+
+   `mode=max` also keeps the registry cache's builder-stage blobs local. The
+   thresholds are conservative estimates, not measurements; the cleanup step
+   logs the export's size so they can be tuned. The export is deleted after
+   the scan, even if the job fails.
 3. Only if no secret is found are the scanned digests copied to their real
    tags (staging/core images, live cache refs). Downstream jobs depend on the
    build job, so nothing consumes an unscanned artifact.
