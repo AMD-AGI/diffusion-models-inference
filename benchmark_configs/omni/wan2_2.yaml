@@ -149,14 +149,24 @@
     fps: 16
     ulysses_degree: 8
     use_parallel_vae: true
+    vae_parallel_mode: spatial_shard_height
+    enable_tiling: true
     use_torch_compile: true
     use_fp4_gemms: true
     transformer_2_quantization_method: mxfp6
+    enable_cfg_batching: true
+    server_env:
+      VLLM_OMNI_WAN_VAE_ENCODE_SPLIT: rank
+      VLLM_OMNI_EXP_ROCM_WAN_VAE_FAST_PATH: "1"
+      VLLM_OMNI_EXP_WAN_KEEP_CACHE: "1"
+      VLLM_OMNI_EXP_WAN_QKV_KERNEL: "1"
+      VLLM_OMNI_EXP_QX_OVERLAP: "1"
     diffusion_attention_config:
       default:
         backend: AITER_QUANT_ATTN
         aiter_quant:
           format: mxfp6
+          quantized_exchange: true
       per_role:
         cross:
           backend: AITER_QUANT_ATTN
