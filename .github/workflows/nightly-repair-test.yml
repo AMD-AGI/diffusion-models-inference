@@ -6,7 +6,7 @@
 # The auto-repair workflows call this through their nightly_repair_test safe output.
 # When the test fails, it starts the next repair attempt, up to MAX_ATTEMPTS, and
 # records each outcome on the repair issue. When an xDiT repair's test passes, it
-# prepares a fix to xDiT's own code for a maintainer to push to xDiT.
+# links a prefilled xDiT issue that asks Copilot to open a pull request with the fix.
 name: Nightly Repair Test
 
 on:
@@ -217,14 +217,14 @@ jobs:
             echo "::warning::No repair issue links $BRANCH."
           fi
 
-  # Prepares a fix to xDiT's own code once the test has built and benchmarked it.
-  # Nothing here can write to xdit-project/xDiT: the job checks that the patch, as
-  # tested, applies on its own to the tested commit, keeps it as this run's
-  # xdit-upstream-fix artifact, and asks on the repair issue for a maintainer to push
-  # it with .github/scripts/offer-xdit-fix.sh. This workflow runs only after threat
-  # detection concluded success.
+  # Offers xDiT a fix to its own code once the test has built and benchmarked it. No
+  # workflow here can write to xdit-project/xDiT, so the job checks that the patch, as
+  # tested, applies on its own to the tested commit, and comments on the repair issue
+  # with a link that opens a prefilled xDiT issue. Assigned to Copilot, that issue has
+  # Copilot open the pull request. This workflow runs only after threat detection
+  # concluded success.
   upstream:
-    name: Prepare the fix for xDiT
+    name: Offer the fix to xDiT
     needs: [prepare, test, conclude]
     if: ${{ !cancelled() && needs.test.result == 'success' && inputs.upstream_patch != '' && startsWith(inputs.git_branch, 'auto-repair/xdit-run-') }}
     runs-on: ubuntu-latest
@@ -233,11 +233,13 @@ jobs:
       contents: read
       issues: write
     steps:
-      - name: Check that the fix applies to xDiT on its own
+      - name: Check the fix and link a prefilled xDiT issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           UPSTREAM: xdit-project/xDiT
+          # GitHub answers longer links with HTTP 500 or 414.
+          MAX_URL_LENGTH: 6000
           BRANCH: ${{ inputs.git_branch }}
           BUILD_ARGS: ${{ inputs.docker_build_args }}
           PATCH: ${{ inputs.upstream_patch }}
@@ -248,31 +250,34 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
 
           [[ "$PATCH" =~ ^patches/xfuser_[A-Za-z0-9_.-]+\.patch$ ]] || fail "Not an xDiT patch: $PATCH"
-          # offer-xdit-fix.sh prints both in a maintainer's terminal.
-          jq -en --arg title "$TITLE" --arg body "$BODY" '
-            ($title | length > 0 and (test("[\u0000-\u001f\u007f-\u009f]") | not)) and
-            ($body | length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f-\u009f]") | not))
-          ' >/dev/null || fail "The upstream pull request needs a one-line title and a body, without control characters."
+          [[ -n "$TITLE" && "$TITLE" != *$'\n'* && -n "$BODY" ]] ||
+            fail "The upstream pull request needs a one-line title and a body."
           # prepare validated both; the test built this branch with this commit.
           [[ "$BRANCH" =~ ^auto-repair/xdit-run-([0-9]+)$ ]] || fail "Not an xDiT repair branch: $BRANCH"
           run_id=${BASH_REMATCH[1]}
           [[ "$BUILD_ARGS" =~ ^XDIT_COMMIT=([0-9a-f]{40})$ ]] || fail "Not an xDiT commit: $BUILD_ARGS"
           commit=${BASH_REMATCH[1]}
 
+          # push_repair_branch ends every repair issue with this branch link.
+          issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
+            jq -r --arg needle "Branch [\`$BRANCH\`](" \
+              'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
+          [ -n "$issue" ] || fail "No repair issue links $BRANCH to offer the fix on."
+
           # Only a patch this repair adds; the older patches can be local workarounds.
           default=$(gh api "repos/$GH_REPO" --jq .default_branch)
           if gh api "repos/$GH_REPO/contents/$PATCH?ref=$default" --silent 2>/dev/null; then
             fail "$PATCH is on $default already; only a patch the repair adds is offered upstream."
           fi
-          fix=$RUNNER_TEMP/xdit-upstream-fix
-          mkdir -p "$fix"
-          gh api "repos/$GH_REPO/contents/$PATCH?ref=$BRANCH" -H 'Accept: application/vnd.github.raw' \
-            >"$fix/fix.patch" || fail "$PATCH is not on $BRANCH."
+          # Copilot gets the patch from this commit, so later pushes to the branch cannot change it.
+          sha=$(gh api "repos/$GH_REPO/commits/$BRANCH" --jq .sha)
+          gh api "repos/$GH_REPO/contents/$PATCH?ref=$sha" -H 'Accept: application/vnd.github.raw' \
+            >"$RUNNER_TEMP/upstream.patch" || fail "$PATCH is not on $BRANCH."
 
           git clone -q --filter=blob:none --no-checkout "$GITHUB_SERVER_URL/$UPSTREAM.git" "$RUNNER_TEMP/xdit"
           cd "$RUNNER_TEMP/xdit"
           git checkout -q --detach "$commit" || fail "$commit is not on a branch of $UPSTREAM."
-          git apply --index "$fix/fix.patch" || fail "$PATCH does not apply to $commit on its own."
+          git apply --index "$RUNNER_TEMP/upstream.patch" || fail "$PATCH does not apply to $commit on its own."
           mapfile -d '' -t files < <(git diff --cached --name-only --no-renames -z)
           [ "${#files[@]}" -gt 0 ] || fail "$PATCH changes nothing."
           for file in "${files[@]}"; do
@@ -283,50 +288,46 @@ jobs:
           done
 
           repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          footer=$(
+          comment=$RUNNER_TEMP/upstream-comment.md
+          # Written twice: the link can only refer to the comment once it exists.
+          write_comment() {
+            { printf '⬆️ %s fixes xDiT itself. To offer it to %s:\n\n' "\`$PATCH\`" "$UPSTREAM"
+              printf '1. %s, assign it to Copilot and submit it. Copilot opens a pull request with the fix.\n' "$1"
+              printf '2. Comment %s on that pull request to run xDiT Hardware Compat with xDiT'"'"'s tests on it.\n\n' \
+                "\`/ci-rocm run_tests=true\`"
+              printf '<details><summary>Pull request description</summary>\n\n%s\n\n</details>\n' "$BODY"; } >"$comment"
+          }
+          write_comment 'Open the prefilled xDiT issue (the link follows)'
+          read -r cid comment_url < <(jq -n --rawfile body "$comment" '{body: $body}' |
+            gh api "repos/$GH_REPO/issues/$issue/comments" --input - --jq '"\(.id) \(.html_url)"') || true
+          [[ "${cid:-}" =~ ^[0-9]+$ ]] || fail "Could not comment on repair issue #$issue."
+
+          uri() { jq -rn --arg value "$1" '$value | @uri'; }
+          issue_body() {
+            printf '%s\n\n---\n\n### For Copilot\n\nWhen assigned, open a pull request with this fix:\n\n' "$1"
+            printf '1. Download %s and apply it to the default branch with %s. ' \
+              "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$sha/$PATCH" "\`git apply\`"
+            printf 'It is [%s](%s/blob/%s/%s) in %s, which was tested on commit %s of this repository. ' \
+              "\`$PATCH\`" "$repo_url" "$sha" "$PATCH" "$GITHUB_REPOSITORY" "$commit"
+            printf 'Change nothing else. If it does not apply, port it with the smallest change, and explain the difference in the pull request.\n'
+            printf '2. Use the title of this issue as the title of the pull request, and %s as its description. ' "$2"
+            printf 'Link the pull request to this issue.\n\n'
             printf 'Prepared by [nightly xDiT auto-repair](%s/actions/runs/%s) of %s ' "$repo_url" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY"
             printf 'for a failure in its [nightly hardware compat run](%s/actions/runs/%s) at %s. ' "$repo_url" "$run_id" "$commit"
-            printf 'This change, as [%s](%s/blob/%s/%s) on [%s](%s/tree/%s), ' \
-              "\`$PATCH\`" "$repo_url" "$BRANCH" "$PATCH" "\`$BRANCH\`" "$repo_url" "$BRANCH"
-            printf 'passed a rebuild and the nightly benchmarks on gfx950 in the auto-repair run.')
-          jq -n --arg branch "$BRANCH" --arg commit "$commit" --arg patch "$PATCH" \
-            --arg title "$TITLE" --arg body "$(printf '%s\n\n---\n%s' "$BODY" "$footer")" \
-            '{repair_branch: $branch, xdit_commit: $commit, patch: $patch, title: $title, body: $body}' \
-            >"$fix/fix.json"
-
-      - name: Keep the fix for a maintainer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: xdit-upstream-fix
-          path: ${{ runner.temp }}/xdit-upstream-fix/
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Ask a maintainer to push the fix
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          UPSTREAM: xdit-project/xDiT
-          BRANCH: ${{ inputs.git_branch }}
-          PATCH: ${{ inputs.upstream_patch }}
-        run: |
-          set -euo pipefail
-          message=$RUNNER_TEMP/upstream-comment.md
-          { printf '⬆️ %s fixes xDiT itself. To push it to %s in %s with your own %s login, ' \
-              "\`$PATCH\`" "\`amd-auto-repair/run-${BRANCH##*-run-}\`" "$UPSTREAM" "\`gh\`"
-            printf 'run this from a checkout of this repository:\n\n%s\n%s\n%s\n\n' \
-              "\`\`\`sh" ".github/scripts/offer-xdit-fix.sh $GITHUB_RUN_ID" "\`\`\`"
-            printf 'It prints the link that opens the pull request. Then comment %s on the pull request ' \
-              "\`/ci-rocm run_tests=true\`"
-            printf "to run xDiT Hardware Compat with xDiT's tests on it.\n"; } >"$message"
-          cat "$message" >>"$GITHUB_STEP_SUMMARY"
-
-          # push_repair_branch ends every repair issue with this branch link.
-          issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
-            jq -r --arg needle "Branch [\`$BRANCH\`](" \
-              'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
-          if [ -n "$issue" ]; then
-            gh issue comment "$issue" --body-file "$message"
-          else
-            echo "::warning::No repair issue links $BRANCH."
+            printf 'The patch passed a rebuild and the nightly benchmarks on gfx950 in the auto-repair run.\n'
+          }
+          new_issue="$GITHUB_SERVER_URL/$UPSTREAM/issues/new?title=$(uri "$TITLE")&body="
+          link="$new_issue$(uri "$(issue_body "$BODY" 'the text above the line')")"
+          if [ "${#link}" -gt "$MAX_URL_LENGTH" ]; then
+            echo "The description does not fit in the link; the issue refers to $comment_url for it."
+            link="$new_issue$(uri "$(issue_body \
+              "The description of this fix is under **Pull request description** in [this comment]($comment_url)." \
+              "the text under **Pull request description** in that comment, also at $GITHUB_API_URL/repos/$GH_REPO/issues/comments/$cid as the JSON field \`body\`,")")"
+            [ "${#link}" -le "$MAX_URL_LENGTH" ] || fail "The prefilled xDiT issue does not fit in a link."
           fi
+
+          write_comment "[Open the prefilled xDiT issue]($link)"
+          jq -n --rawfile body "$comment" '{body: $body}' |
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$cid" --input - --silent
+          cat "$comment" >>"$GITHUB_STEP_SUMMARY"
+          echo "Linked a prefilled $UPSTREAM issue on $comment_url."

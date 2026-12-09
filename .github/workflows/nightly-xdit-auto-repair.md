@@ -198,10 +198,10 @@ changes outside xDiT's `xfuser/` and `tests/`.
    and in Notes, what was not run and why.
 
 If the repair test passes, it checks that the patch as it is on the repair
-branch applies on its own to the failing commit, and asks on the repair issue
-for a maintainer to push it to `amd-auto-repair/run-<run id>` in
-xdit-project/xDiT and open the pull request from it, with links to the failed
-run and this repair. Set these
+branch applies on its own to the failing commit, and comments on the repair
+issue with a link that opens an xDiT issue prefilled with your title and body.
+Once a maintainer submits that issue and assigns it to Copilot, Copilot opens
+the pull request in xDiT. Set these
 inputs in every attempt whose repair contains such a patch, also when you only
 rerun the test. Say in the `push_repair_branch` body that the fix will be
 offered upstream once its test passes. When xDiT merges it, the patch stops

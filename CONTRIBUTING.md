@@ -300,30 +300,35 @@ agent adds a new standalone patch `patches/xfuser_<name>.patch` that holds
 the fix and a regression test under xDiT's `tests/`, runs the tests on the
 GPUs, and passes the patch, a pull request title and a body following
 xDiT's template to Nightly Repair Test as `upstream_patch`, `upstream_title`
-and `upstream_body`. No workflow can write to xDiT, so a maintainer pushes
-the fix. When the test passes, its `upstream` job:
+and `upstream_body`. No workflow can write to xDiT, so Copilot opens the pull
+request there, at a maintainer's request. When the test passes, its
+`upstream` job:
 
 1. Checks that the patch applies on its own to the tested `XDIT_COMMIT`.
-2. Keeps the patch, the title and the body, with links to the failed run and
-   the repair, as the auto-repair run's `xdit-upstream-fix` artifact.
-3. Comments on the repair issue with the command to push it:
-   `.github/scripts/offer-xdit-fix.sh <auto-repair run id>`.
+2. Comments on the repair issue with the pull request description and a link
+   that opens a prefilled xDiT issue. The issue has the title, the
+   description, and instructions for Copilot: apply the patch, from the
+   repair branch's tested commit, to xDiT's default branch without other
+   changes, and open a pull request with that title and description. When
+   the link would be too long for GitHub, the issue refers to the comment for
+   the description.
 
 The job refuses a patch that is already on this repository's default branch,
 and a patch that changes anything outside `xfuser/` and `tests/`.
 
-The script needs git, jq, and `gh` logged in as a user who can push to xDiT.
-It downloads the artifact, applies the patch to the tested commit, refuses it
-for the same reasons, and pushes it as one commit, authored by your git
-identity, to the branch `amd-auto-repair/run-<nightly run id>` in xDiT. Then
-it prints a link that opens the pull request with the title and body filled
-in. When the link would be too long for GitHub, the body is left out of the
-link and printed for you to paste. A re-run reuses the branch if the change
-is the same, and prints the pull request if there is one. After opening the
-pull request, comment `/ci-rocm run_tests=true` on it to run xDiT Hardware
-Compat, with xDiT's tests, on its head; xDiT Poller only starts it for users
-listed in `XDIT_CI_ALLOWED_ACTORS`. The artifact expires with the run's
-other artifacts.
+To offer the fix, a maintainer with write access to xDiT:
+
+1. Opens the link, reviews the issue, assigns it to Copilot and submits it.
+   Copilot opens a pull request from a `copilot/` branch in xDiT, so xDiT
+   Hardware Compat can build it.
+2. Comments `/ci-rocm run_tests=true` on that pull request to run xDiT
+   Hardware Compat, with xDiT's tests, on its head. xDiT Poller only starts it
+   for users listed in `XDIT_CI_ALLOWED_ACTORS`.
+
+Copilot follows the issue's text, which the repair agent wrote, so review it
+before submitting, and review the pull request's changes as for any other
+contribution. Copilot's sessions use the assigning maintainer's AI credits,
+and by default workflows on its pull requests wait for a maintainer's approval.
 
 Threat detection runs Copilot with its working directory set to the staged
 detection inputs, because on `arc-dind` runners its default directories do not
