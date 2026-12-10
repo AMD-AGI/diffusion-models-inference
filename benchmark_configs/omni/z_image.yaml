@@ -7,6 +7,9 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_EXP_ZIMAGE_TOKEN_MAJOR: "1"
+      VLLM_OMNI_EXP_ZIMAGE_SEND_KERNEL: "1"
     seed: 42
     prompt: A crowded beach
     height: 1088

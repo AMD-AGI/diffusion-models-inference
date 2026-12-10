@@ -7,6 +7,8 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_PACKED_QKV: "1"
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024
@@ -90,6 +92,8 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_PACKED_QKV: "1"
     seed: 42
     prompt: Add a cool hat to the cat
     height: 1024

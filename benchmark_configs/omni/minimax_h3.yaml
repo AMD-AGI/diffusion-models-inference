@@ -7,6 +7,8 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_PACKED_QKV: "1"
     seed: 42
     prompt: A cat flying through the universe on a broom, playing rap music from his boombox
     num_inference_steps: 50

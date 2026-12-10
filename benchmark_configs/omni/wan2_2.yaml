@@ -30,6 +30,11 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_PACKED_QKV: "1"
+      VLLM_OMNI_WAN_VAE_ENCODE_SPLIT: "rank"
+      VLLM_OMNI_EXP_ROCM_WAN_VAE_FAST_PATH: "1"
+      VLLM_OMNI_EXP_WAN_KEEP_CACHE: "1"
     prompt: Summer beach vacation style, a white cat wearing sunglasses sits on a surfboard. The fluffy-furred feline gazes directly at the camera with a relaxed expression. Blurred beach scenery forms the background featuring crystal-clear waters, distant green hills, and a blue sky dotted with white clouds. The cat assumes a naturally relaxed posture, as if savoring the sea breeze and warm sunlight. A close-up shot highlights the feline's intricate details and the refreshing atmosphere of the seaside.
     negative_prompt: bright colors, overexposed, static, blurred details, subtitles, style, artwork, painting, picture, still, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, malformed limbs, fused fingers, still picture, cluttered background, three legs, many people in the background, walking backwards
     height: 1104
@@ -39,6 +44,8 @@
     fps: 16
     ulysses_degree: 8
     use_parallel_vae: true
+    vae_parallel_mode: spatial_shard_height
+    enable_tiling: true
     use_torch_compile: true
     diffusion_attention_config:
       default:

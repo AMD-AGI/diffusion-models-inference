@@ -7,6 +7,8 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_PACKED_QKV: "1"
     prompt: A cat holding a sign that says hello world
     height: 2048
     width: 2048

@@ -7,6 +7,9 @@
   runner: python
   entrypoint: /app/.ci/online_runner.py
   args:
+    server_env:
+      VLLM_OMNI_PACKED_QKV: "1"
+      HF_HUB_OFFLINE: "1"
     seed: 42
     prompt: A cat standing on a sunlit windowsill, looking out at a quiet city street in the late afternoon.
     height: 2048
