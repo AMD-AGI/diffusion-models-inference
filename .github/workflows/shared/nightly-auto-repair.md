@@ -21,29 +21,9 @@ network:
     - github
 tools:
   edit:
-  bash:
-    - curl
-    - mkdir
-    - dpkg-deb
-    - sha256sum
-    - cat
-    - ls
-    - find
-    - grep
-    - head
-    - tail
-    - wc
-    - sed
-    - diff
-    - git status
-    - git diff
-    - git log
-    - git show
-    - git grep
-    - git add
-    - git apply
-    - python3
-    - bash -n
+  # Any command: AWF's firewall, hidden credentials and Docker socket are the boundary,
+  # and a command list only blocked investigation, such as listing a wheel with unzip.
+  bash: [":*"]
 safe-outputs:
   # Detection runs on a GitHub-hosted runner, which has no CA file and needs none.
   # On arc-dind, threat-detect lets Copilot read only its starting directory and the

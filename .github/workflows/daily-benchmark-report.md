@@ -35,17 +35,9 @@ sandbox:
 # get a root-cause analysis.
 timeout-minutes: 45
 tools:
-  bash:
-    - cat
-    - ls
-    - find
-    - grep
-    - head
-    - tail
-    - wc
-    - sort
-    - diff
-    - python3
+  # Any command: AWF's firewall, hidden credentials and Docker socket are the boundary,
+  # and a command list only blocked investigation, such as listing a wheel with unzip.
+  bash: [":*"]
   edit:
 safe-outputs:
   # Detection runs on a GitHub-hosted runner, which has no CA file and needs none.
