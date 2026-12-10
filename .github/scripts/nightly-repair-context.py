@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,6 +26,8 @@ MAX_FILES = 200
 LATEST_RUNS = 20
 # nightly-repair-test.yml starts no attempt beyond this; keep its MAX_ATTEMPTS equal.
 MAX_ATTEMPTS = 3
+# Auto-repair issues closed this recently are still offered to the agent as possible duplicates.
+ISSUE_LOOKBACK_DAYS = 60
 # The name of nightly-repair-test.yml's build-and-benchmark job.
 TEST_JOB = "Build and benchmark repair"
 FAILED = ("failure", "timed_out", "action_required", "startup_failure")
@@ -180,6 +183,33 @@ def repair_issue(repo, branch):
     return None
 
 
+def tracked_issues(repo, now=None):
+    """This repository's open auto-repair issues and those closed in the last ISSUE_LOOKBACK_DAYS, newest first.
+
+    The agent checks them for the same failure before opening another issue; None if they could not be listed.
+    """
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=ISSUE_LOOKBACK_DAYS)
+    try:
+        issues = report.api(
+            f"repos/{repo}/issues?labels=auto-repair&state=all&sort=created&direction=desc&per_page=100"
+        )
+    except subprocess.CalledProcessError:
+        return None
+    return [
+        {
+            "number": issue["number"],
+            "title": issue["title"],
+            "state": issue["state"],
+            "url": issue["html_url"],
+            "created_at": issue["created_at"],
+            "closed_at": issue["closed_at"],
+        }
+        for issue in issues
+        if "pull_request" not in issue
+        and (issue["state"] == "open" or report.timestamp(issue["closed_at"] or issue["created_at"]) >= since)
+    ]
+
+
 def failed_experiments(repo, jobs):
     # The (arch, experiment) pairs that failed in these benchmark jobs, as parse_benchmarks finds them in a run log.
     failed = set()
@@ -285,6 +315,7 @@ def collect(
         "max_attempts": MAX_ATTEMPTS,
         "previous_test": last_test,
         "repair_issue": repair_issue(repo, branch) if attempt > 1 else None,
+        "tracked_issues": tracked_issues(repo),
         "gpu_check": gpu_check or "skipped",
         # The image the failed run benchmarked, when known; GPU jobs can run it.
         "benchmark_image": report.benchmark_image(repo, jobs, nightly),

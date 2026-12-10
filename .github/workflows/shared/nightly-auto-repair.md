@@ -37,11 +37,13 @@ safe-outputs:
     title-prefix: "[auto-repair diagnosis] "
     labels: [auto-repair]
     max: 1
-  # From the second attempt on, the agent reports on the repair's issue instead.
+  # From the second attempt on, the agent reports on the repair's issue instead, and on
+  # any attempt it adds a recurrence to an open repair or diagnosis issue for the same failure.
   add-comment:
     target: "*"
     required-labels: [auto-repair]
-    required-title-prefix: "[auto-repair] "
+    # Matches both "[auto-repair] " repair issues and "[auto-repair diagnosis] " ones.
+    required-title-prefix: "[auto-repair"
     pull-requests: false
     discussions: false
     max: 1
@@ -1123,7 +1125,10 @@ runner's cache, its `path` is `null` and `error` says why;
 test, or `null` when the dependency version under test is unknown; `attempt`
 and `max_attempts`; and, from the second attempt on, `previous_test`, the
 failed repair test of the previous attempt in the same shape as `failure`, and
-`repair_issue`, the issue tracking the repair, or `null` if it was not found.
+`repair_issue`, the issue tracking the repair, or `null` if it was not found;
+and `tracked_issues`, this repository's open `auto-repair` issues and those
+closed in the last 60 days, newest first, or `null` if they could not be
+listed.
 
 `benchmark_logs` maps each failed benchmark experiment to its log files from
 the run's benchmark artifact, under `/tmp/gh-aw/agent/benchmark-logs/`, or to
@@ -1255,6 +1260,35 @@ failing function directly.
 
 Report each GPU job you ran, with its image, `gpus`, command and result.
 
+## Check for an existing issue first
+
+A nightly that fails the same way fails every night until a fix is merged, so
+first check whether this repository already tracks this failure. On the first
+attempt, compare `failure.first_error_excerpt` with `tracked_issues`: read the
+candidates with `issue_read`, and if `tracked_issues` is `null`, search with
+`list_issues` or `search_issues` for the `auto-repair` label. It is the same
+failure when the same nightly fails in the same component with the same first
+diagnostic, not merely in the same job. From the second attempt on,
+`repair_issue` is this repair's own issue, and this section does not apply.
+
+- An open issue tracks the same failure: do not open another issue or repair
+  branch. Unless you find a fix that the issue lacks (see the next point),
+  comment on that issue with `add_comment`, setting `item_number` to its
+  number: the new failed run, its dependency version, whether the first
+  diagnostic is identical, and only what is new, for example whether the
+  issue's pushed fix would also cover this version. Then stop, without
+  calling `create_issue`, `push_repair_branch` or `nightly_repair_test`.
+- The open issue is a diagnosis without a fix, and you find one: make the
+  repair as usual, and name that issue in the repair's `body`, for example
+  `Supersedes #<number>`.
+- A closed issue tracked the same failure: treat this run as new, and name the
+  closed issue in what you publish. If its fix was merged and the failure is
+  back, say so: that fix no longer works, or the problem has a second cause.
+
+Nothing is reported outside this repository, except a fix offered to xDiT as
+its section describes; never propose filing an issue upstream. The section for
+this nightly says where to look for known upstream issues.
+
 ## Investigate before deciding
 
 Find the first actionable diagnostic in `first_error_excerpt`, distinguish it
@@ -1339,14 +1373,16 @@ do not dig through long history.
 
 Do not call `push_repair_branch` or `nightly_repair_test`; the repair stops
 here. (Re-running the test after a transient failure, as described in
-[Attempts](#attempts), is not this case.) Publish a diagnosis: on the first
-attempt, or if `repair_issue` is `null`, with `create_issue`; from the second
+[Attempts](#attempts), is not this case.) Publish a diagnosis: from the second
 attempt on, with `add_comment` on `repair_issue`, setting `item_number` to its
-`number`. Include the failed run
+`number`; on the first attempt, or if `repair_issue` is `null`, with
+`create_issue`, unless an open issue already tracks this failure, which gets
+the comment instead (see [Check for an existing issue
+first](#check-for-an-existing-issue-first)). Include the failed run
 and dependency version; the first diagnostic and which errors cascade from it;
 the files, upstream sources or packages inspected; confirmed facts versus
-hypotheses; why no safe repository repair was found; and the exact next check
-or upstream report needed. A generic "upstream issue" or "cannot test without
+hypotheses; why no safe repository repair was found; and the exact next check,
+or what would have to change upstream. A generic "upstream issue" or "cannot test without
 GPUs" is not a sufficient diagnosis.
 
 If required investigation was blocked, publish the available evidence and the
@@ -1369,6 +1405,7 @@ facts you established. Use this layout and leave out empty sections:
 | <dependency label> | `<version>`; last success `<version>` ([run #<number>](<url>)) |
 | Attempt | <attempt> of <max_attempts> |
 | Class | Transient, Regression or Unclear |
+| Tracked in | #<number>, when an issue already tracked this failure; closed ones too |
 | Branch | `<branch>`, when you pushed a repair |
 
 ### Issue
@@ -1392,7 +1429,7 @@ facts you established. Use this layout and leave out empty sections:
 ```
 
 `<outcome>` is one of: repair pushed, repair test re-run, diagnosis only,
-incomplete. Classify the failure as **Transient** (infrastructure or
+already tracked, incomplete. Classify the failure as **Transient** (infrastructure or
 environment, not the code or dependency under test), **Regression** (plausibly
 introduced by the dependency version or code under test) or **Unclear**. Under
 **Fix**, say why there is no repair when there is none. Quote numbers you

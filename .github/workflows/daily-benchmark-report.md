@@ -15,7 +15,9 @@ permissions:
 concurrency:
   job-discriminator: ${{ inputs.run_id || github.run_id }}
 
-engine: copilot
+engine:
+  id: copilot
+  model: claude-opus-5.5
 # A self-hosted runner in the infrastructure's AWF mode (rootless DinD).
 runs-on: [self-hosted, awf]
 runner:

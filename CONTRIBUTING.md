@@ -270,6 +270,18 @@ branch, treating its `.github/workflows/` differences from that branch as
 workflow changes, which need the `workflows` permission. The shared
 component's `any_branch` input selects the xDiT behaviour.
 
+The agent first checks whether the failure is already tracked. The collector
+lists this repository's open `auto-repair` issues and those closed in the last
+60 days (`ISSUE_LOOKBACK_DAYS`). If an open issue has the same failure, the
+same first diagnostic in the same component, the agent comments the new failed
+run on it instead of opening another issue or repair branch. The exception is
+an open diagnosis that a new fix supersedes; the repair then names it. A
+matching closed issue is named as history, for example a merged fix whose
+failure is back. The agent also searches upstream for known issues: xDiT for
+xDiT, and ROCm/TheRock, ROCm/rocm-libraries and ROCm/rocm-systems for ROCm.
+It never reports anything upstream, except a tested fix offered to xDiT as
+described below.
+
 The agent then does one of two things:
 
 - **Repair**: it writes its change as a patch. A separate job pushes the patch as
@@ -393,7 +405,7 @@ The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
-and issues in this repository, and comment on repair issues; only Nightly
+and issues in this repository, and comment on its `auto-repair` issues; only Nightly
 Repair Test writes to xDiT, as described above. Each run is capped
 at 1000 AI credits, and each workflow at 3000 per day. ROCm runs time out after
 60 minutes and xDiT runs after 180, because xDiT benchmark failures can need
