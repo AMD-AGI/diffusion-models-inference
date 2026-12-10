@@ -1,5 +1,5 @@
-# gh-aw-metadata: {"schema_version":"v4","frontmatter_hash":"d23c6710b9784b9dd4182f0b38e044b3bb2ddd876d4db87066d45f6c2e339905","body_hash":"b63fca447cc82ce503b9c43b1b52c2e5546d7ecb492220b0679ef617d4b2d0a8","compiler_version":"v1.2.1","strict":true,"agent_id":"copilot","detection_agent_id":"copilot","engine_versions":{"copilot":"1.0.103"},"agent_image_runner":"[\"self-hosted\",\"awf\"]"}
-# gh-aw-manifest: {"version":1,"secrets":["DOCKERHUB_OAT","DOCKERHUB_ORGANIZATION","GH_AW_DEFAULT_OTLP_ENDPOINT","GH_AW_DEFAULT_OTLP_HEADERS","GH_AW_GITHUB_MCP_SERVER_TOKEN","GH_AW_GITHUB_TOKEN","GITHUB_TOKEN","HF_TOKEN"],"actions":[{"repo":"actions/checkout","sha":"3d3c42e5aac5ba805825da76410c181273ba90b1","version":"v7.0.1"},{"repo":"actions/download-artifact","sha":"9000827ccba6bdab643e8b6fd33ac0654aef8333","version":"v8.0.2"},{"repo":"actions/github-script","sha":"3a2844b7e9c422d3c10d287c895573f7108da1b3","version":"v9.0.0"},{"repo":"actions/setup-node","sha":"949feb2413d6458794dcd2491c4babbbce0c15c1","version":"v7.1.0"},{"repo":"actions/upload-artifact","sha":"cf430e030ddbb5b0abf93d22962f4752f3646cd9","version":"v7.0.2"},{"repo":"github/gh-aw-actions/setup","sha":"406c7719e31d7fe354224d4bb8fe3d4aeb47da1c","version":"v1.2.1"}],"resolution_failures":[{"repo":"ghcr.io/github/gh-aw-firewall/agent","ref":"0.29.11","error_type":"container_pin_not_found"},{"repo":"ghcr.io/github/gh-aw-firewall/api-proxy","ref":"0.29.11","error_type":"container_pin_not_found"},{"repo":"ghcr.io/github/gh-aw-firewall/build-tools","ref":"0.29.11","error_type":"container_pin_not_found"},{"repo":"ghcr.io/github/gh-aw-firewall/squid","ref":"0.29.11","error_type":"container_pin_not_found"}],"containers":[{"image":"ghcr.io/github/gh-aw-firewall/agent:0.29.11"},{"image":"ghcr.io/github/gh-aw-firewall/api-proxy:0.29.11"},{"image":"ghcr.io/github/gh-aw-firewall/build-tools:0.29.11"},{"image":"ghcr.io/github/gh-aw-firewall/squid:0.29.11"},{"image":"ghcr.io/github/gh-aw-mcpg:v0.5.4","digest":"sha256:801db64c2456ba2132733b23141fb52ca9d4691765181ee957ee121a21b86c09","pinned_image":"ghcr.io/github/gh-aw-mcpg:v0.5.4@sha256:801db64c2456ba2132733b23141fb52ca9d4691765181ee957ee121a21b86c09"},{"image":"ghcr.io/github/gh-aw-node","digest":"sha256:2c2ea524e648b91c8333ce246e3838fcf5b19ac70e45baac1a51b9207299749f","pinned_image":"ghcr.io/github/gh-aw-node@sha256:2c2ea524e648b91c8333ce246e3838fcf5b19ac70e45baac1a51b9207299749f"},{"image":"ghcr.io/github/github-mcp-server:v2.0.3","digest":"sha256:250bc6ce70788207608ef74cef4397230ff2e8481218da74d6093e4bd9101132","pinned_image":"ghcr.io/github/github-mcp-server:v2.0.3@sha256:250bc6ce70788207608ef74cef4397230ff2e8481218da74d6093e4bd9101132"}],"mcp_servers":[{"name":"github","tools":["get_commit","get_file_contents","get_latest_release","get_me","get_pull_request","get_pull_request_comments","get_pull_request_diff","get_pull_request_files","get_pull_request_review_comments","get_pull_request_reviews","get_pull_request_status","get_release_by_tag","get_tag","issue_read","list_branches","list_commits","list_issue_types","list_issues","list_pull_requests","list_releases","list_starred_repositories","list_tags","pull_request_read","search_code","search_issues","search_pull_requests","search_repositories"]},{"name":"mcpscripts","tools":["gpu-cancel","gpu-download","gpu-files","gpu-run","gpu-status","gpu-wait"]},{"name":"safeoutputs","tools":["add_comment","call_workflow","create_issue","nightly_repair_test","noop","push_repair_branch","report_incomplete","report_missing_data","report_missing_tool"]}],"threat_detection":{"mode":"enabled"},"admission":false}
+# gh-aw-metadata: {"schema_version":"v4","frontmatter_hash":"444630fad16462b5410cbc2cf3865ac6440f5a5f40c361e7cbf96a58e93aa131","body_hash":"63a85c8f8bde3566578e9942d1b59dd7efeedc965fbeee54739c69344e92cc48","compiler_version":"v1.2.1","strict":true,"agent_id":"copilot","detection_agent_id":"copilot","engine_versions":{"copilot":"1.0.103"},"agent_image_runner":"[\"self-hosted\",\"awf\"]"}
+# gh-aw-manifest: {"version":1,"secrets":["DOCKERHUB_OAT","DOCKERHUB_ORGANIZATION","GH_AW_DEFAULT_OTLP_ENDPOINT","GH_AW_DEFAULT_OTLP_HEADERS","GH_AW_GITHUB_MCP_SERVER_TOKEN","GH_AW_GITHUB_TOKEN","GITHUB_TOKEN","HF_TOKEN","XDIT_UPSTREAM_TOKEN"],"actions":[{"repo":"actions/checkout","sha":"3d3c42e5aac5ba805825da76410c181273ba90b1","version":"v7.0.1"},{"repo":"actions/download-artifact","sha":"9000827ccba6bdab643e8b6fd33ac0654aef8333","version":"v8.0.2"},{"repo":"actions/github-script","sha":"3a2844b7e9c422d3c10d287c895573f7108da1b3","version":"v9.0.0"},{"repo":"actions/setup-node","sha":"949feb2413d6458794dcd2491c4babbbce0c15c1","version":"v7.1.0"},{"repo":"actions/upload-artifact","sha":"cf430e030ddbb5b0abf93d22962f4752f3646cd9","version":"v7.0.2"},{"repo":"github/gh-aw-actions/setup","sha":"406c7719e31d7fe354224d4bb8fe3d4aeb47da1c","version":"v1.2.1"}],"resolution_failures":[{"repo":"ghcr.io/github/gh-aw-firewall/agent","ref":"0.29.11","error_type":"container_pin_not_found"},{"repo":"ghcr.io/github/gh-aw-firewall/api-proxy","ref":"0.29.11","error_type":"container_pin_not_found"},{"repo":"ghcr.io/github/gh-aw-firewall/build-tools","ref":"0.29.11","error_type":"container_pin_not_found"},{"repo":"ghcr.io/github/gh-aw-firewall/squid","ref":"0.29.11","error_type":"container_pin_not_found"}],"containers":[{"image":"ghcr.io/github/gh-aw-firewall/agent:0.29.11"},{"image":"ghcr.io/github/gh-aw-firewall/api-proxy:0.29.11"},{"image":"ghcr.io/github/gh-aw-firewall/build-tools:0.29.11"},{"image":"ghcr.io/github/gh-aw-firewall/squid:0.29.11"},{"image":"ghcr.io/github/gh-aw-mcpg:v0.5.4","digest":"sha256:801db64c2456ba2132733b23141fb52ca9d4691765181ee957ee121a21b86c09","pinned_image":"ghcr.io/github/gh-aw-mcpg:v0.5.4@sha256:801db64c2456ba2132733b23141fb52ca9d4691765181ee957ee121a21b86c09"},{"image":"ghcr.io/github/gh-aw-node","digest":"sha256:2c2ea524e648b91c8333ce246e3838fcf5b19ac70e45baac1a51b9207299749f","pinned_image":"ghcr.io/github/gh-aw-node@sha256:2c2ea524e648b91c8333ce246e3838fcf5b19ac70e45baac1a51b9207299749f"},{"image":"ghcr.io/github/github-mcp-server:v2.0.3","digest":"sha256:250bc6ce70788207608ef74cef4397230ff2e8481218da74d6093e4bd9101132","pinned_image":"ghcr.io/github/github-mcp-server:v2.0.3@sha256:250bc6ce70788207608ef74cef4397230ff2e8481218da74d6093e4bd9101132"}],"mcp_servers":[{"name":"github","tools":["get_commit","get_file_contents","get_latest_release","get_me","get_pull_request","get_pull_request_comments","get_pull_request_diff","get_pull_request_files","get_pull_request_review_comments","get_pull_request_reviews","get_pull_request_status","get_release_by_tag","get_tag","issue_read","list_branches","list_commits","list_issue_types","list_issues","list_pull_requests","list_releases","list_starred_repositories","list_tags","pull_request_read","search_code","search_issues","search_pull_requests","search_repositories"]},{"name":"mcpscripts","tools":["gpu-cancel","gpu-download","gpu-files","gpu-run","gpu-status","gpu-wait"]},{"name":"safeoutputs","tools":["add_comment","call_workflow","create_issue","nightly_repair_test","noop","push_repair_branch","report_incomplete","report_missing_data","report_missing_tool"]}],"threat_detection":{"mode":"enabled"},"admission":false}
 # This file was automatically generated by gh-aw (v1.2.1). DO NOT EDIT. To debug this workflow, load the skill at https://github.com/github/gh-aw/blob/main/debug.md
 #
 #    ___                   _   _
@@ -37,6 +37,7 @@
 #   - GH_AW_GITHUB_TOKEN
 #   - GITHUB_TOKEN
 #   - HF_TOKEN
+#   - XDIT_UPSTREAM_TOKEN
 #
 # Custom actions used:
 #   - actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -600,6 +601,51 @@ jobs:
             If required investigation was blocked, publish the available evidence and the
             specific failed operation or policy restriction, then call `report_incomplete`
             with that blocker. Do not use `noop` to hide an incomplete investigation.
+
+            ## Run summary
+
+            Whatever the outcome, write `/tmp/gh-aw/agent/run-summary.md` before you
+            finish; it becomes this run's summary on GitHub. Write it for a maintainer
+            scanning many runs: short lines, tables and bullets, no paragraphs, and only
+            facts you established. Use this layout and leave out empty sections:
+
+            ```markdown
+            ## Auto-repair: <nightly> run #<number> — <outcome>
+
+            | | |
+            | --- | --- |
+            | Failed run | [run #<number>](<url>), failed in <job> / <step> |
+            | <dependency label> | `<version>`; last success `<version>` ([run #<number>](<url>)) |
+            | Attempt | <attempt> of <max_attempts> |
+            | Class | Transient, Regression or Unclear |
+            | Branch | `<branch>`, when you pushed a repair |
+
+            ### Issue
+            - **Symptom:** <one line>
+            - **Cause:** <one or two lines> (*confirmed* or *hypothesis*)
+
+            <the decisive error, at most 10 lines, in a code block>
+
+            ### Fix
+            - `<file>`: <what changed and why, one line>
+
+            ### Evidence
+            - <GPU job: image, gpus, command, result>
+            - <measurement: latencies or test counts, with the baseline when known>
+
+            ### Known upstream
+            - <issue or pull request: number, title, state, link>
+
+            ### Blocked
+            - <check that could not run, and why>
+            ```
+
+            `<outcome>` is one of: repair pushed, repair test re-run, diagnosis only,
+            incomplete. Classify the failure as **Transient** (infrastructure or
+            environment, not the code or dependency under test), **Regression** (plausibly
+            introduced by the dependency version or code under test) or **Unclear**. Under
+            **Fix**, say why there is no repair when there is none. Quote numbers you
+            measured, never estimates presented as measurements.
           GH_AW_SAFE_OUTPUTS: ${{ runner.temp }}/gh-aw/safeoutputs/outputs.jsonl
           OTEL_EXPORTER_OTLP_ENDPOINT: ""
           OTEL_EXPORTER_OTLP_HEADERS: ""
@@ -1004,8 +1050,8 @@ jobs:
         run: bash "${RUNNER_TEMP}/gh-aw/actions/restore_inline_skills.sh"
       - name: Restrict gh-aw temp directory permissions
         run: chmod go-w "${RUNNER_TEMP}/gh-aw"
-      - name: Remove stale repair patch
-        run: rm -f /tmp/gh-aw/aw-repair.patch "${RUNNER_TEMP}/gh-aw/aw-repair.patch"
+      - name: Remove stale repair patch and run summary
+        run: rm -f /tmp/gh-aw/aw-repair.patch "${RUNNER_TEMP}/gh-aw/aw-repair.patch" /tmp/gh-aw/agent/run-summary.md
       - env:
           CLEANUP_IMAGE: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
         name: Remove earlier GPU jobs and downloaded models
@@ -1124,7 +1170,7 @@ jobs:
                       },
                       "upstream_patch": {
                         "default": "",
-                        "description": "xDiT repairs only: patches/xfuser_\u003cname\u003e.patch, added by the branch, to offer to xDiT as a pull request if the test passes; empty for none",
+                        "description": "xDiT repairs only: patches/xfuser_\u003cname\u003e.patch, added by the branch, to offer to xDiT as a draft pull request if the test passes; empty for none",
                         "type": "string"
                       },
                       "upstream_title": {
@@ -2797,6 +2843,14 @@ jobs:
           if [ ! -f /tmp/gh-aw/agent_output.json ]; then
             echo '{"items":[]}' > /tmp/gh-aw/agent_output.json
           fi
+      - if: always()
+        name: Publish run summary
+        run: |
+          if [ -s /tmp/gh-aw/agent/run-summary.md ]; then
+            cat /tmp/gh-aw/agent/run-summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The agent wrote no run summary."
+          fi
       - env:
           CLEANUP_IMAGE: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
         if: always()
@@ -2925,6 +2979,7 @@ jobs:
       DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
       DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      XDIT_UPSTREAM_TOKEN: ${{ secrets.XDIT_UPSTREAM_TOKEN }}
 
   conclusion:
     name: conclusion

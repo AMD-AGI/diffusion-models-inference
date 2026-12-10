@@ -99,7 +99,11 @@ RESOLVE_GFX_TAG='
       echo "::error::No benchmark YAML files found in $CONFIG_DIR" >&2
       exit 1
     fi
-    GFX_ARCH=$(rocminfo | grep -oP "gfx\d+" | head -1)
+    ROCMINFO=$(rocminfo)
+    GFX_ARCH=$(printf "%s\n" "$ROCMINFO" | grep -oP "gfx\d+" | head -1)
+    # The daily report tells SKUs of one architecture apart, such as MI350X and MI355X, by this line.
+    GPU_MODEL=$(printf "%s\n" "$ROCMINFO" | grep -m1 -A5 -P "^\s*Name:\s+gfx\d+" | grep -m1 -oP "Marketing Name:\s*\K.*\S")
+    echo "GPU model: ${GPU_MODEL:-unknown}" >&2
     FLAGS="$BENCHMARK_FLAGS"
     if [ -n "$GFX_ARCH" ] && [[ "$FLAGS" != *"--name"* ]]; then
       FLAGS="$FLAGS --tag $GFX_ARCH"

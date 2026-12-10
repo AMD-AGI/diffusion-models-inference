@@ -214,8 +214,9 @@ pre-agent-steps:
     run: chmod go-w "${RUNNER_TEMP}/gh-aw"
   # Both directories can outlive a job on the self-hosted runner, and the artifact
   # upload does not overwrite an older copy; push-repair-branch must see only this run's patch.
-  - name: Remove stale repair patch
-    run: rm -f /tmp/gh-aw/aw-repair.patch "${RUNNER_TEMP}/gh-aw/aw-repair.patch"
+  # The run summary is published from the same directory, so an older one must go too.
+  - name: Remove stale repair patch and run summary
+    run: rm -f /tmp/gh-aw/aw-repair.patch "${RUNNER_TEMP}/gh-aw/aw-repair.patch" /tmp/gh-aw/agent/run-summary.md
   # GPU jobs and downloaded models from earlier runs stay in the work directory. If a
   # job's worker was killed, its /out can keep files that only the container's root may
   # change, and downloaded models belong to it; in rootless DinD a container's root can,
@@ -310,6 +311,14 @@ pre-agent-steps:
       git log --oneline -5
 
 post-steps:
+  - name: Publish run summary
+    if: always()
+    run: |
+      if [ -s /tmp/gh-aw/agent/run-summary.md ]; then
+        cat /tmp/gh-aw/agent/run-summary.md >> "$GITHUB_STEP_SUMMARY"
+      else
+        echo "::warning::The agent wrote no run summary."
+      fi
   # gpu-run's and gpu-download's workers are detached from the job, so the runner does
   # not stop them. The downloaded models are deleted as the pre-step deletes leftovers.
   - name: Stop GPU jobs and remove downloaded models
@@ -1363,3 +1372,48 @@ GPUs" is not a sufficient diagnosis.
 If required investigation was blocked, publish the available evidence and the
 specific failed operation or policy restriction, then call `report_incomplete`
 with that blocker. Do not use `noop` to hide an incomplete investigation.
+
+## Run summary
+
+Whatever the outcome, write `/tmp/gh-aw/agent/run-summary.md` before you
+finish; it becomes this run's summary on GitHub. Write it for a maintainer
+scanning many runs: short lines, tables and bullets, no paragraphs, and only
+facts you established. Use this layout and leave out empty sections:
+
+```markdown
+## Auto-repair: <nightly> run #<number> — <outcome>
+
+| | |
+| --- | --- |
+| Failed run | [run #<number>](<url>), failed in <job> / <step> |
+| <dependency label> | `<version>`; last success `<version>` ([run #<number>](<url>)) |
+| Attempt | <attempt> of <max_attempts> |
+| Class | Transient, Regression or Unclear |
+| Branch | `<branch>`, when you pushed a repair |
+
+### Issue
+- **Symptom:** <one line>
+- **Cause:** <one or two lines> (*confirmed* or *hypothesis*)
+
+<the decisive error, at most 10 lines, in a code block>
+
+### Fix
+- `<file>`: <what changed and why, one line>
+
+### Evidence
+- <GPU job: image, gpus, command, result>
+- <measurement: latencies or test counts, with the baseline when known>
+
+### Known upstream
+- <issue or pull request: number, title, state, link>
+
+### Blocked
+- <check that could not run, and why>
+```
+
+`<outcome>` is one of: repair pushed, repair test re-run, diagnosis only,
+incomplete. Classify the failure as **Transient** (infrastructure or
+environment, not the code or dependency under test), **Regression** (plausibly
+introduced by the dependency version or code under test) or **Unclear**. Under
+**Fix**, say why there is no repair when there is none. Quote numbers you
+measured, never estimates presented as measurements.

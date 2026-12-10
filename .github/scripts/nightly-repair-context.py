@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -38,12 +37,6 @@ DIAGNOSTIC = re.compile(r"(?:^|[\s:])(?:fatal )?error:|^(?:#\d+ [\d.]+ )?(?:ERRO
 SHELL_ECHO = "\x1b[36;1m"
 LINES_BEFORE_ERROR = 30
 LINES_AFTER_ERROR = 120
-# Each benchmark job uploads <run number>-benchmarks-<arch>, a directory per experiment; only the
-# failed experiments' text logs are kept, not the images and videos.
-MAX_ARTIFACT_BYTES = 4 << 30
-LOG_SUFFIXES = (".txt", ".json", ".log", ".csv")
-MAX_LOG_BYTES = 64 << 20
-SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # .ci/run.py names each model before running its experiments, in every container of a sweep split by brr.
 MODEL_LINE = re.compile(r" - INFO: Running experiments for model: (\S+)")
 HF_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -168,7 +161,7 @@ def previous_test(repo, name, run_id, logs_dir):
         ],
         "first_error_excerpt": first_error_excerpt(log),
         "log_excerpt": log[-report.LOG_EXCERPT_CHARS :],
-        "benchmark_logs": benchmark_logs(repo, run, failed_experiments(repo, failed), logs_dir),
+        "benchmark_logs": report.experiment_logs(repo, run, failed_experiments(repo, failed), logs_dir),
         "failed_models": sorted(failed_models(repo, failed)),
     }
 
@@ -185,65 +178,6 @@ def repair_issue(repo, branch):
         ):
             return {"number": issue["number"], "url": issue["html_url"]}
     return None
-
-
-def benchmark_logs(repo, run, failed, logs_dir):
-    """Copy the failed experiments' logs out of the run's benchmark artifacts.
-
-    Returns {"<experiment> (<arch>)": [paths] or "<why there are none>"}, or None without failed experiments.
-    """
-    if not failed or logs_dir is None:
-        return None
-    try:
-        artifacts = report.api(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
-    except subprocess.CalledProcessError:
-        artifacts = None
-    found = {}
-    for arch in sorted({arch for arch, _ in failed}):
-        names = sorted(name for each, name in failed if each == arch)
-        artifact_name = f"{run['run_number']}-benchmarks-{arch}"
-        artifact = next((each for each in artifacts or () if each["name"] == artifact_name), None)
-        if artifacts is None:
-            problem = "The run's artifacts could not be listed."
-        elif not artifact:
-            problem = f"The run has no {artifact_name} artifact."
-        elif artifact["expired"]:
-            problem = f"{artifact_name} has expired."
-        elif artifact["size_in_bytes"] > MAX_ARTIFACT_BYTES:
-            problem = f"{artifact_name} is too large to download ({artifact['size_in_bytes']} bytes)."
-        else:
-            problem = None
-        if problem:
-            found.update({f"{name} ({arch})": problem for name in names})
-            continue
-        with tempfile.TemporaryDirectory() as download:
-            try:
-                report.gh("run", "download", str(run["id"]), "--repo", repo, "--name", artifact_name, "--dir", download)
-            except subprocess.CalledProcessError:
-                found.update({f"{name} ({arch})": f"{artifact_name} could not be downloaded." for name in names})
-                continue
-            for name in names:
-                source = Path(download, name)
-                logs = (
-                    sorted(
-                        entry
-                        for entry in source.iterdir()
-                        if entry.is_file()
-                        and not entry.is_symlink()
-                        and entry.name.endswith(LOG_SUFFIXES)
-                        and entry.stat().st_size <= MAX_LOG_BYTES
-                    )
-                    if SAFE_NAME.fullmatch(name) and source.is_dir() and not source.is_symlink()
-                    else []
-                )
-                target = logs_dir / f"run-{run['id']}" / arch / name
-                for log in logs:
-                    target.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(log, target / log.name)
-                found[f"{name} ({arch})"] = [str(target / log.name) for log in logs] or (
-                    f"{artifact_name} has no logs for this experiment."
-                )
-    return found
 
 
 def failed_experiments(repo, jobs):
@@ -318,7 +252,7 @@ def collect(
     )
     if error:
         failure["benchmark_log_error"] = error
-    failure["benchmark_logs"] = benchmark_logs(repo, run, current.failed if current else set(), logs_dir)
+    failure["benchmark_logs"] = report.experiment_logs(repo, run, current.failed if current else set(), logs_dir)
     failure["failed_models"] = sorted(failed_models(repo, [job for job in jobs if job["conclusion"] in FAILED]))
     base_commit = None
     if attempt == 1:

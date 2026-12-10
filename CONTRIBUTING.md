@@ -183,8 +183,9 @@ cancelled runs are counted but not analysed, and in-progress runs are excluded.
 - **Nightlies** ([Nightly ROCm](.github/workflows/nightly-rocm.yml) and
   Nightly xDiT, the [xDiT Hardware Compat](.github/workflows/xdit-hardware-compat.yml)
   runs that xDiT's CI requests with the benchmark flags `--tag nightly`):
-  benchmarked models are compared against the newest release, and the tested
-  dependency version is shown. Other xDiT Hardware Compat runs are not part of
+  benchmarked models are compared against the newest release and the previous
+  successful nightly with benchmark results, and the tested dependency version
+  is shown. Other xDiT Hardware Compat runs are not part of
   the daily report. Additional nightlies are added to `NIGHTLIES` in
   [the collector](.github/scripts/daily-benchmark-report.py), with a
   `selector` when only some runs of their workflow are nightlies.
@@ -197,6 +198,20 @@ summary and creates no issues. Comparisons
 only use runs of the same framework and skip baselines without benchmark
 results. Latency changes of 5% or more are highlighted as improvements or
 regressions.
+
+Each run and baseline lists, per architecture, its runner and the GPU model
+that the benchmark job logs (`GPU model: AMD Instinct MI350X`, from `rocminfo`
+in the benchmark container), because one architecture spans SKUs that perform
+differently. A baseline on another GPU model is marked. Runs from before the
+GPU model was logged show only the runner. When a nightly's experiment is 15%
+or more slower than a baseline (`DEEP_DIVE_PERCENT` in the collector), the
+collector writes the slow experiments, every comparable experiment's change,
+both runs' hardware, this repository's commits in both directions, the xDiT
+commits between two xDiT nightlies, and the slow experiments' logs and the
+images' ROCm package lists from both runs' artifacts. The AI triage then rules
+out a different GPU, separates a general slowdown from a specific one, gives a
+likely cause with its evidence, and proposes a fix in this repository or in
+xDiT, or the check that would confirm the cause.
 
 With the `run_id` input, the report covers only that workflow run, waiting up
 to 15 minutes for it to complete, and its summary is titled with the run
@@ -277,6 +292,11 @@ The agent then does one of two things:
   cannot identify, it opens an `[auto-repair diagnosis]` issue with the evidence,
   hypotheses and next steps. Blocked investigations are reported as incomplete.
 
+Either way, the agent writes a short run summary to the run's Actions summary:
+the outcome, the failure's class, symptom and cause, the fix, evidence such as
+GPU jobs and measured latencies, related upstream issues and pull requests,
+and blocked checks.
+
 A build stops at its first failing step, so a working fix can uncover the next
 failure. A repair therefore takes up to three attempts. When a repair test
 fails, Nightly Repair Test dispatches the auto-repair workflow again with
@@ -295,40 +315,42 @@ repair test failed. A run that stops before its agent starts, for example
 because the collector refuses it, does not comment on the issue.
 
 Fixes to xDiT's own code are also offered to
-[xdit-project/xDiT](https://github.com/xdit-project/xDiT). For these, the
+[xdit-project/xDiT](https://github.com/xdit-project/xDiT). First, the agent
+searches xDiT's issues and pull requests for the failure. If an open pull
+request already fixes it, the agent bases its patch on that change and offers
+nothing upstream. If xDiT has merged a fix after the failing commit, it does
+not repair and names the fix in its diagnosis. A matching issue is referenced
+in the upstream pull request. For the fixes it offers, the
 agent adds a new standalone patch `patches/xfuser_<name>.patch` that holds
 the fix and a regression test under xDiT's `tests/`, runs the tests on the
 GPUs, and passes the patch, a pull request title and a body following
 xDiT's template to Nightly Repair Test as `upstream_patch`, `upstream_title`
-and `upstream_body`. No workflow can write to xDiT, so Copilot opens the pull
-request there, at a maintainer's request. When the test passes, its
-`upstream` job:
+and `upstream_body`. When the test passes, its `upstream` job:
 
-1. Checks that the patch applies on its own to the tested `XDIT_COMMIT`.
-2. Comments on the repair issue with the pull request description and a link
-   that opens a prefilled xDiT issue. The issue has the title, the
-   description, and instructions for Copilot: apply the patch, from the
-   repair branch's tested commit, to xDiT's default branch without other
-   changes, and open a pull request with that title and description. When
-   the link would be too long for GitHub, the issue refers to the comment for
-   the description.
+1. Applies the patch to the tested `XDIT_COMMIT`.
+2. Pushes it as one commit to the branch `amd-auto-repair/run-<run id>` in xDiT.
+3. Opens a draft pull request against xDiT's default branch.
+4. Comments `/ci-rocm run_tests=true` on it. That comment runs xDiT Hardware
+   Compat, with xDiT's tests, on the pull request's head.
+5. Links the pull request on the repair issue.
 
 The job refuses a patch that is already on this repository's default branch,
-and a patch that changes anything outside `xfuser/` and `tests/`.
+and a patch that changes anything outside `xfuser/` and `tests/`. A re-run
+reuses the branch and pull request if the change is the same.
 
-To offer the fix, a maintainer with write access to xDiT:
+The pull request, its commit and its comments are authored by the owner of
+the `XDIT_UPSTREAM_TOKEN` secret. This must be a fine-grained token with:
 
-1. Opens the link, reviews the issue, assigns it to Copilot and submits it.
-   Copilot opens a pull request from a `copilot/` branch in xDiT, so xDiT
-   Hardware Compat can build it.
-2. Comments `/ci-rocm run_tests=true` on that pull request to run xDiT
-   Hardware Compat, with xDiT's tests, on its head. xDiT Poller only starts it
-   for users listed in `XDIT_CI_ALLOWED_ACTORS`.
+- resource owner `xdit-project`;
+- access to the xDiT repository only;
+- Contents and Pull requests set to read and write;
+- no Workflows permission, so it cannot change xDiT's workflows.
 
-Copilot follows the issue's text, which the repair agent wrote, so review it
-before submitting, and review the pull request's changes as for any other
-contribution. Copilot's sessions use the assigning maintainer's AI credits,
-and by default workflows on its pull requests wait for a maintainer's approval.
+xdit-project must allow fine-grained tokens, and an owner may have to approve
+the token before it works. Only members of xdit-project can choose it as the
+resource owner; a repository collaborator cannot. The token's owner must be listed
+in `XDIT_CI_ALLOWED_ACTORS`, because xDiT Poller only starts a `/ci-rocm` run
+for those users. Without the secret, the job fails after the test passes.
 
 Threat detection runs Copilot with its working directory set to the staged
 detection inputs, because on `arc-dind` runners its default directories do not
@@ -371,8 +393,8 @@ The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
-and issues in this repository, and comment on repair issues; no workflow
-writes to xDiT, as described above. Each run is capped
+and issues in this repository, and comment on repair issues; only Nightly
+Repair Test writes to xDiT, as described above. Each run is capped
 at 1000 AI credits, and each workflow at 3000 per day. ROCm runs time out after
 60 minutes and xDiT runs after 180, because xDiT benchmark failures can need
 several hour-long GPU jobs. After editing a workflow
