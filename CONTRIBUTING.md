@@ -301,7 +301,7 @@ xDiT, and ROCm/TheRock, ROCm/rocm-libraries and ROCm/rocm-systems for ROCm.
 It never reports anything upstream, except a tested fix offered to xDiT as
 described below.
 
-The agent then does one of two things:
+The agent then does one of three things:
 
 - **Repair**: it writes its change as a patch. A separate job pushes the patch as
   one commit to the repair branch and opens an issue labelled `auto-repair`
@@ -318,10 +318,23 @@ The agent then does one of two things:
   the auto-repair run, from the auto-repair run's branch. GitHub only accepts
   the dispatch once it knows the report workflow, normally from the default
   branch; a failed dispatch is only a warning.
-- **No repair**: for transient failures, bugs that cannot be patched or pinned
-  around from this repository, fixes that need `.github/` changes, or causes it
-  cannot identify, it opens an `[auto-repair diagnosis]` issue with the evidence,
-  hypotheses and next steps. Blocked investigations are reported as incomplete.
+- **Re-run**: for a transient failure, such as a connection reset, a download
+  failure or a lost runner, with nothing pointing at the code or dependency under
+  test, it asks for the nightly's failed jobs to be re-run. The
+  `rerun-nightly` job, which has `actions: write` and runs only after threat
+  detection concludes `success`, calls GitHub's `rerun-failed-jobs` for the run
+  with [rerun-nightly.py](.github/scripts/rerun-nightly.py). The script checks
+  with the collector's own rules that the run is a failed run of that nightly,
+  and re-runs only a run on its first attempt (`MAX_RUN_ATTEMPTS`) that started
+  less than 29 days ago, as GitHub re-runs runs only for 30 days. So each
+  nightly run is re-run at most once, and only by a first repair attempt. A
+  failure that an open issue already tracks keeps coming back and is not
+  treated as transient. No issue is opened for a re-run.
+- **No repair**: for transient failures that were re-run already, bugs that
+  cannot be patched or pinned around from this repository, fixes that need
+  `.github/` changes, or causes it cannot identify, it opens an
+  `[auto-repair diagnosis]` issue with the evidence, hypotheses and next steps.
+  Blocked investigations are reported as incomplete.
 
 Either way, the agent writes a short run summary to the run's Actions summary:
 the outcome, the failure's class, symptom and cause, the fix, evidence such as
@@ -424,7 +437,8 @@ The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
 which is a runner in the infrastructure's AWF mode. Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
-and issues in this repository, and comment on its `auto-repair` issues; only Nightly
+and issues in this repository, comment on its `auto-repair` issues, and re-run a
+nightly's failed jobs once; only Nightly
 Repair Test writes to xDiT, as described above. Each run is capped
 at 1000 AI credits, and each workflow at 3000 per day. Runs time out after
 180 minutes, because benchmark failures can need several hour-long GPU jobs. After editing a workflow

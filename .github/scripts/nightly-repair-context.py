@@ -28,6 +28,10 @@ LATEST_RUNS = 20
 MAX_ATTEMPTS = 3
 # Auto-repair issues closed this recently are still offered to the agent as possible duplicates.
 ISSUE_LOOKBACK_DAYS = 60
+# A nightly that failed transiently is re-run once: only its first attempt can be re-run.
+MAX_RUN_ATTEMPTS = 2
+# GitHub re-runs a run up to 30 days after it started; a day is left for the queue.
+RERUN_DAYS = 29
 # The name of nightly-repair-test.yml's build-and-benchmark job.
 TEST_JOB = "Build and benchmark repair"
 FAILED = ("failure", "timed_out", "action_required", "startup_failure")
@@ -126,6 +130,17 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
     if run["status"] != "completed" or run["conclusion"] != "failure":
         raise RepairRefused(f"{nightly['name']} run {run['html_url']} is {run['status']}, {run['conclusion']}.")
     return run
+
+
+def rerun_problem(run, now=None):
+    """Why the agent may not have this failed nightly run re-run, or None if it may."""
+    attempt = run.get("run_attempt") or 1
+    if attempt >= MAX_RUN_ATTEMPTS:
+        return f"Run {run['id']} is on attempt {attempt}; it was re-run already."
+    started = report.timestamp(run.get("run_started_at") or run["created_at"])
+    if (now or datetime.now(timezone.utc)) - started > timedelta(days=RERUN_DAYS):
+        return f"Run {run['id']} started more than {RERUN_DAYS} days ago; GitHub re-runs only newer runs."
+    return None
 
 
 def attempt_number(value):
@@ -302,6 +317,11 @@ def collect(
         )
     log, _ = report.log_for(repo, run["id"], failed=True)
     failure["first_error_excerpt"] = first_error_excerpt(log)
+    failure["run_id"] = run["id"]
+    failure["run_attempt"] = run.get("run_attempt") or 1
+    # Re-running is for the nightly's own failure; a later repair attempt re-runs its repair test instead.
+    problem = rerun_problem(run) if attempt == 1 else "Only the first repair attempt re-runs the nightly."
+    failure["rerun"] = {"allowed": problem is None, "reason": problem}
     last_test = previous_test(repo, name, previous_run, logs_dir) if attempt > 1 else None
     hf_cache = cached_models(
         os.environ.get("HF_CACHE_HOST_PATH"),

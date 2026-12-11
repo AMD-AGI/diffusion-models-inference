@@ -181,6 +181,60 @@ safe-outputs:
               echo "Pushed $branch and opened $url."
             fi
             { echo "status=success"; echo "url=$url"; } >>"$GITHUB_OUTPUT"
+    # A transient failure is re-run instead of repaired. The script re-runs only a failed run
+    # of this nightly that is on its first attempt, so each nightly run is re-run at most once.
+    rerun-nightly:
+      description: >-
+        Re-run the failed jobs of the failed nightly run, after a transient failure
+      runs-on: ubuntu-latest
+      max: 1
+      permissions:
+        actions: write
+        contents: read
+      inputs:
+        run_id:
+          description: The context's failure.run_id, exactly
+          required: true
+          type: string
+          max-length: 20
+        reason:
+          description: One line naming the transient error
+          required: true
+          type: string
+          max-length: 300
+      outputs:
+        status: ${{ steps.rerun.outputs.status }}
+        url: ${{ steps.rerun.outputs.url }}
+      steps:
+        - name: Check out the agent's commit
+          uses: actions/checkout@v7
+          with:
+            ref: ${{ github.sha }}
+            persist-credentials: false
+        - name: Re-run the nightly's failed jobs
+          id: rerun
+          env:
+            GH_TOKEN: ${{ github.token }}
+            NIGHTLY: ${{ github.aw.import-inputs.nightly }}
+            ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
+            INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
+          run: |
+            set -euo pipefail
+            fail() { echo "::error::$1"; exit 1; }
+
+            [ "${GH_AW_DETECTION_CONCLUSION:-}" = success ] ||
+              fail "Threat detection concluded '${GH_AW_DETECTION_CONCLUSION:-}', not success; nothing is re-run."
+            [ "$ATTEMPT" = 1 ] || fail "Repair attempt $ATTEMPT re-runs its repair test, not the nightly."
+            items=$(jq -c '[.items[] | select(.type == "rerun_nightly")]' "$GH_AW_AGENT_OUTPUT")
+            [ "$(jq length <<<"$items")" = 1 ] || fail "Expected exactly one rerun_nightly request."
+            run_id=$(jq -r '.[0].run_id' <<<"$items")
+            [[ "$run_id" =~ ^[0-9]+$ ]] || fail "Not a run ID: $run_id"
+            if [ -n "$INPUT_RUN_ID" ] && [ "$run_id" != "$INPUT_RUN_ID" ]; then
+              fail "This auto-repair run repairs run $INPUT_RUN_ID, not $run_id."
+            fi
+            jq -r '"Reason: " + .[0].reason' <<<"$items"
+            RERUN_ID=$run_id python3 .github/scripts/rerun-nightly.py
+            echo "status=success" >>"$GITHUB_OUTPUT"
   report-incomplete:
     create-issue: false
     max: 1
@@ -1111,7 +1165,8 @@ holds the failed nightly run as `failure` (jobs, failed steps, failed
 benchmarks and, as `failed_models`, their models, the tail of the failed-step logs, the first error in those logs with
 surrounding lines as `first_error_excerpt`, which is usually closest to the root
 cause, `benchmark_logs` and `other_benchmark_logs`, the dependency version under test and the last
-successful nightly, with the image it benchmarked when known); the repository
+successful nightly, with the image it benchmarked when known, its `run_id` and
+`run_attempt`, and as `rerun` whether it may be re-run); the repository
 commits and files changed since that
 success; the exact `branch` for a fix; `base_commit`, on the first attempt the
 commit you work on and the branch will start from; `gpu_check`, the outcome of
@@ -1334,7 +1389,8 @@ evidence.
 Do not attempt a repair, and explain why instead, when:
 
 - the failure is transient (network, registry or download errors, runner loss,
-  disk space, timeouts without other errors);
+  disk space, timeouts without other errors); see
+  [Transient failures](#transient-failures);
 - the root cause is a bug inside TheRock, ROCm or xDiT that cannot reasonably
   be patched or pinned around from here;
 - the fix would require changing files under `.github/`, which the repair
@@ -1348,6 +1404,29 @@ fix unless the context shows the new version is broken upstream and you say so
 explicitly. Keep the change minimal and consistent with the surrounding code.
 Use `git log`, `git show` and `changes_since_last_success` to see what changed;
 do not dig through long history.
+
+## Transient failures
+
+A transient failure is re-run, not repaired. Classify a failure as transient
+only on evidence: the first error is an infrastructure or environment problem,
+such as a connection reset or DNS error, a registry or Hugging Face download
+failure or rate limit, a lost runner, a full disk, or a timeout without another
+error, and nothing in the logs points at the code or dependency under test. The
+same experiment passing on the other architecture or in the last successful
+nightly supports it. A failure that an open issue in `tracked_issues` already
+tracks keeps coming back, so it is not transient.
+
+If `failure.rerun.allowed` is true, call `rerun_nightly` with `run_id` set to
+`failure.run_id` and `reason` naming the error in one line. GitHub then re-runs
+the run's failed jobs and the jobs that depend on them, which the next report
+and auto-repair see as the run's next attempt. Do not call `create_issue`,
+`push_repair_branch` or `nightly_repair_test`; the run summary is the record.
+Each nightly run is re-run at most once: if `allowed` is false,
+`failure.rerun.reason` says why, and you publish a diagnosis as described in
+[If you do not make a repair](#if-you-do-not-make-a-repair), saying that the
+re-run failed transiently again when that is the reason. From the second repair
+attempt on, a transient failure of the repair test is re-run as described in
+[Attempts](#attempts) instead.
 
 ## If you make a repair
 
@@ -1380,7 +1459,8 @@ do not dig through long history.
 
 Do not call `push_repair_branch` or `nightly_repair_test`; the repair stops
 here. (Re-running the test after a transient failure, as described in
-[Attempts](#attempts), is not this case.) Publish a diagnosis: from the second
+[Attempts](#attempts), and re-running the nightly, as described in [Transient
+failures](#transient-failures), are not this case.) Publish a diagnosis: from the second
 attempt on, with `add_comment` on `repair_issue`, setting `item_number` to its
 `number`; on the first attempt, or if `repair_issue` is `null`, with
 `create_issue`, unless an open issue already tracks this failure, which gets
@@ -1435,8 +1515,8 @@ facts you established. Use this layout and leave out empty sections:
 - <check that could not run, and why>
 ```
 
-`<outcome>` is one of: repair pushed, repair test re-run, diagnosis only,
-already tracked, incomplete. Classify the failure as **Transient** (infrastructure or
+`<outcome>` is one of: repair pushed, repair test re-run, nightly re-run,
+diagnosis only, already tracked, incomplete. Classify the failure as **Transient** (infrastructure or
 environment, not the code or dependency under test), **Regression** (plausibly
 introduced by the dependency version or code under test) or **Unclear**. Under
 **Fix**, say why there is no repair when there is none. Quote numbers you
