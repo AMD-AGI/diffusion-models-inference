@@ -282,7 +282,12 @@ def collect(
     )
     if error:
         failure["benchmark_log_error"] = error
-    failure["benchmark_logs"] = report.experiment_logs(repo, run, current.failed if current else set(), logs_dir)
+    failed = current.failed if current else set()
+    failure["benchmark_logs"] = report.experiment_logs(repo, run, failed, logs_dir)
+    # The same run's other experiments, mostly passed ones, to compare a failed experiment's logs with.
+    failure["other_benchmark_logs"] = (
+        report.experiment_logs(repo, run, current.keys() - failed, logs_dir) if failed else None
+    )
     failure["failed_models"] = sorted(failed_models(repo, [job for job in jobs if job["conclusion"] in FAILED]))
     base_commit = None
     if attempt == 1:

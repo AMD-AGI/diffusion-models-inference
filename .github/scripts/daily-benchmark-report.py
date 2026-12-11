@@ -2,6 +2,8 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+import ast
+import atexit
 import json
 import os
 import re
@@ -14,7 +16,8 @@ from datetime import datetime, time, timedelta, timezone
 from functools import cache
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 BUILD_WORKFLOW = "build-and-benchmark.yml"
@@ -31,8 +34,12 @@ NIGHTLIES = (
         "framework": "xdit",
         "version_label": "ROCm nightly",
         "version_job": "Resolve latest ROCm nightly",
-        "version_pattern": re.compile(r"Resolved ROCm nightly release: (\d{8}-\d+)"),
-        "build_arg": "ROCM_RELEASE_ID",
+        # A TheRock wheel build such as 10.4.0a20261210; runs from before the switch to wheels
+        # logged a deb release such as 20261124-45293646167, which no build accepts any more.
+        "version_pattern": re.compile(
+            r"(?:Newest ROCm build: `|Resolved ROCm nightly release: )(\d+\.\d+\.\d+a\d{8}|\d{8}-\d+)"
+        ),
+        "build_arg": "ROCM_WHEEL_VERSION",
     },
     {
         # xDiT's CI requests these runs through the xDiT Poller; its nightly benchmarks --tag nightly.
@@ -70,6 +77,35 @@ LOG_SUFFIXES = (".txt", ".json", ".log", ".csv")
 MAX_LOG_BYTES = 64 << 20
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MAX_COMMITS = 50
+# The daily report shows each experiment's output images and video frames to the agent as JPEG
+# previews. A static FFmpeg build, pinned by digest, makes them and measures luma in a container
+# without network; its mounts must be under RUNNER_TEMP, which Docker can see on these runners.
+FFMPEG_IMAGE = "mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138"
+FFMPEG_TIMEOUT = 300
+MEDIA_KINDS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image"} | dict.fromkeys(
+    (".mp4", ".webm", ".mov", ".mkv", ".gif"), "video"
+)
+PREVIEW_SIDE = 1024
+# Without FFmpeg, output images up to this size are shown as they are.
+MAX_RAW_PREVIEW_BYTES = 16 << 20
+# Input images are fetched only from Hugging Face, which hosts the configs' URLs, or from
+# assets/data, which the image has as /app/data.
+INPUT_IMAGE_HOSTS = ("huggingface.co", "hf.co")
+ASSET_DATA = Path(__file__).resolve().parents[2] / "assets" / "data"
+MAX_INPUT_IMAGE_BYTES = 32 << 20
+# Hints for the agent; it still looks at every preview. Luma is limited range (16-235). CI videos
+# take 0.6-1.3 bits per pixel per frame and change luma by 5-15 between frames; a noise video took
+# 3.3. A noise PNG compressed as well as CI images, so images get no noise hint.
+DARK_LUMA = 40
+FLAT_LUMA_RANGE = 12
+NOISE_VIDEO_BITS_PER_PIXEL = 2.5
+FROZEN_LUMA_CHANGE = 0.5
+# .ci/run.py logs the experiment's arguments to stdout.txt, one per line.
+EXPERIMENT_ARGUMENT = re.compile(
+    r"\]\s+(model|prompt|negative_prompt|input_images|height|width|num_frames|task): (.*?)\s*$"
+)
+LUMA = re.compile(r"lavfi\.signalstats\.(YMIN|YAVG|YMAX|YDIF)=([0-9.]+(?:e[-+]?[0-9]+)?)")
+VIDEO_SIZE = re.compile(r"Stream #0:\d+.*?: Video: .*?, (\d+)x(\d+)")
 
 LATENCY = re.compile(r"Median latency for (\S+): ([0-9]+(?:\.[0-9]+)?) seconds")
 PLANNED = re.compile(r"##\[group\]Experiment \d+/\d+: (\S+)")
@@ -517,11 +553,36 @@ def failure_entry(repo, run, jobs, category, section, fw, current, extra):
     }
 
 
-def run_artifacts(repo, run):
+@cache
+def artifact_list(repo, run_id):
     try:
-        return api(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
+        return api(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
     except subprocess.CalledProcessError:
         return None
+
+
+@cache
+def artifact_root():
+    # Under RUNNER_TEMP, which Docker can mount on the self-hosted runners, unlike /tmp.
+    root = Path(tempfile.mkdtemp(prefix="benchmark-artifacts-", dir=os.environ.get("RUNNER_TEMP") or None))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    return root
+
+
+@cache
+def downloaded_artifact(repo, run_id, name):
+    """Download a run's artifact once per process: (directory, None), or (None, why it is unavailable)."""
+    if not SAFE_NAME.fullmatch(name):
+        return None, f"Unexpected artifact name {name!r}."
+    if problem := artifact_problem(artifact_list(repo, run_id), name):
+        return None, problem
+    target = artifact_root() / str(run_id) / name
+    try:
+        gh("run", "download", str(run_id), "--repo", repo, "--name", name, "--dir", str(target))
+    except subprocess.CalledProcessError:
+        shutil.rmtree(target, ignore_errors=True)
+        return None, f"{name} could not be downloaded."
+    return target, None
 
 
 def artifact_problem(artifacts, name):
@@ -564,48 +625,267 @@ def experiment_logs(repo, run, experiments, logs_dir):
     """
     if not experiments or logs_dir is None:
         return None
-    artifacts = run_artifacts(repo, run)
     found = {}
     for arch in sorted({arch for arch, _ in experiments}):
         names = sorted(name for each, name in experiments if each == arch)
         artifact_name = f"{run['run_number']}-benchmarks-{arch}"
-        if problem := artifact_problem(artifacts, artifact_name):
+        download, problem = downloaded_artifact(repo, run["id"], artifact_name)
+        if problem:
             found.update({f"{name} ({arch})": problem for name in names})
             continue
-        with tempfile.TemporaryDirectory() as download:
-            try:
-                gh("run", "download", str(run["id"]), "--repo", repo, "--name", artifact_name, "--dir", download)
-            except subprocess.CalledProcessError:
-                found.update({f"{name} ({arch})": f"{artifact_name} could not be downloaded." for name in names})
-                continue
-            for name in names:
-                logs = text_files(Path(download, name)) if SAFE_NAME.fullmatch(name) else []
-                found[f"{name} ({arch})"] = copy_files(logs, logs_dir / f"run-{run['id']}" / arch / name) or (
-                    f"{artifact_name} has no logs for this experiment."
-                )
+        for name in names:
+            logs = text_files(download / name) if SAFE_NAME.fullmatch(name) else []
+            found[f"{name} ({arch})"] = copy_files(logs, logs_dir / f"run-{run['id']}" / arch / name) or (
+                f"{artifact_name} has no logs for this experiment."
+            )
     return found
 
 
 def version_files(repo, run, archs, logs_dir):
     # Each benchmark job records the image's repository commit and installed ROCm packages.
-    artifacts = run_artifacts(repo, run)
     found = {}
     for arch in sorted(archs):
         artifact_name = f"{run['run_number']}-versions-{arch}"
-        if not SAFE_NAME.fullmatch(arch):
-            found[arch] = f"Unexpected architecture name {arch!r}."
-        elif problem := artifact_problem(artifacts, artifact_name):
+        download, problem = downloaded_artifact(repo, run["id"], artifact_name)
+        if problem:
             found[arch] = problem
         else:
-            with tempfile.TemporaryDirectory() as download:
-                try:
-                    gh("run", "download", str(run["id"]), "--repo", repo, "--name", artifact_name, "--dir", download)
-                except subprocess.CalledProcessError:
-                    found[arch] = f"{artifact_name} could not be downloaded."
-                    continue
-                target = logs_dir / f"run-{run['id']}" / arch / "_versions"
-                found[arch] = copy_files(text_files(Path(download)), target) or f"{artifact_name} has no version files."
+            target = logs_dir / f"run-{run['id']}" / arch / "_versions"
+            found[arch] = copy_files(text_files(download), target) or f"{artifact_name} has no version files."
     return found
+
+
+def ffmpeg(args, mount=None, data=None):
+    command = ["docker", "run", "--rm", "--network", "none"]
+    if data is not None:
+        command.append("--interactive")
+    if mount is not None:
+        command += ["--mount", f"type=bind,src={mount},dst=/m,readonly"]
+    return subprocess.run(
+        [*command, FFMPEG_IMAGE, "-hide_banner", *(["-nostdin"] if data is None else []), *args],
+        input=data,
+        capture_output=True,
+        timeout=FFMPEG_TIMEOUT,
+        check=True,
+    )
+
+
+@cache
+def ffmpeg_problem():
+    try:
+        ffmpeg(["-version"])
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"FFmpeg could not run in Docker ({type(error).__name__}); previews are limited."
+    return None
+
+
+def ffmpeg_error(error):
+    if isinstance(error, subprocess.CalledProcessError):
+        lines = (error.stderr or b"").decode(errors="replace").strip().splitlines()
+        return f"FFmpeg failed: {lines[-1] if lines else f'exit {error.returncode}'}"
+    return f"FFmpeg failed: {type(error).__name__}"
+
+
+def jpegs(data):
+    # FFmpeg's MJPEG frames have no thumbnails, so each one ends at the first end-of-image marker.
+    parts = data.split(b"\xff\xd9")
+    return [part + b"\xff\xd9" for part in parts if part.startswith(b"\xff\xd8")]
+
+
+SCALE = f"scale=w={PREVIEW_SIDE}:h={PREVIEW_SIDE}:force_original_aspect_ratio=decrease"
+JPEG_OUTPUT = ["-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"]
+
+
+def luma(stderr):
+    """Each frame's luma statistics, and the video size, from FFmpeg's signalstats output."""
+    frames = []
+    for line in stderr.splitlines():
+        if re.search(r"\] frame:\d+ ", line):
+            frames.append({})
+        elif (match := LUMA.search(line)) and frames:
+            frames[-1][match.group(1)] = float(match.group(2))
+    size = VIDEO_SIZE.search(stderr)
+    return frames, (int(size.group(1)), int(size.group(2))) if size else None
+
+
+def describe_output(path, previews):
+    """Measure one output image or video and write its previews; returns its entry for the agent."""
+    kind = MEDIA_KINDS[path.suffix.lower()]
+    entry = {"file": path.name, "kind": kind, "bytes": path.stat().st_size, "flags": [], "previews": []}
+    if problem := ffmpeg_problem():
+        entry["error"] = problem
+        if kind == "image" and entry["bytes"] <= MAX_RAW_PREVIEW_BYTES:
+            previews.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, previews / path.name)
+            entry["previews"].append({"path": str(previews / path.name), "frame": 0})
+        return entry
+    split = f"[0:v]split=2[s][p];[s]signalstats,metadata=print[stats];[p]{SCALE}[preview]"
+    try:
+        if kind == "image":
+            result = ffmpeg(
+                ["-i", f"/m/{path.name}", "-filter_complex", split, "-map", "[stats]", "-f", "null", "-"]
+                + ["-map", "[preview]", "-frames:v", "1", *JPEG_OUTPUT],
+                mount=path.parent,
+            )
+            frames, size = luma(result.stderr.decode(errors="replace"))
+            shown, images = [0], jpegs(result.stdout)[:1]
+        else:
+            result = ffmpeg(
+                ["-i", f"/m/{path.name}", "-vf", "signalstats,metadata=print", "-f", "null", "-"], mount=path.parent
+            )
+            frames, size = luma(result.stderr.decode(errors="replace"))
+            shown = sorted({0, len(frames) // 2, max(len(frames) - 1, 0)})
+            select = "+".join(f"eq(n,{index})" for index in shown)
+            result = ffmpeg(
+                ["-i", f"/m/{path.name}", "-vf", f"select='{select}',{SCALE}", "-fps_mode", "passthrough"]
+                + JPEG_OUTPUT,
+                mount=path.parent,
+            )
+            images = jpegs(result.stdout)
+    except (OSError, subprocess.SubprocessError) as error:
+        entry["error"] = ffmpeg_error(error)
+        return entry
+    previews.mkdir(parents=True, exist_ok=True)
+    for index, image in zip(shown, images):
+        target = previews / (f"{path.stem}.jpg" if kind == "image" else f"{path.stem}-frame{index:04d}.jpg")
+        target.write_bytes(image)
+        entry["previews"].append({"path": str(target), "frame": index})
+    entry["frames"] = len(frames)
+    if size:
+        entry["width"], entry["height"] = size
+    if not frames or not size:
+        entry["error"] = "FFmpeg reported no frames."
+        return entry
+    dark = sum(frame.get("YMAX", 255) <= DARK_LUMA for frame in frames)
+    flat = sum(
+        frame.get("YMAX", 255) > DARK_LUMA and frame.get("YMAX", 255) - frame.get("YMIN", 0) <= FLAT_LUMA_RANGE
+        for frame in frames
+    )
+    entry["luma"] = {
+        key.lower(): round(sum(frame.get(key, 0) for frame in frames) / len(frames), 1)
+        for key in ("YMIN", "YAVG", "YMAX")
+    }
+    if dark:
+        entry["flags"].append(f"black: {dark} of {len(frames)} frame(s) have no luma above {DARK_LUMA}")
+    if flat:
+        entry["flags"].append(f"flat: {flat} of {len(frames)} frame(s) are one flat colour")
+    if kind == "video":
+        bits = entry["bytes"] * 8 / (size[0] * size[1] * len(frames))
+        entry["video_bits_per_pixel"] = round(bits, 3)
+        changes = [frame["YDIF"] for frame in frames[1:] if "YDIF" in frame]
+        if changes:
+            entry["luma"]["change_between_frames"] = round(sum(changes) / len(changes), 2)
+            if sum(changes) / len(changes) <= FROZEN_LUMA_CHANGE:
+                entry["flags"].append("frozen: the frames hardly change")
+        if bits >= NOISE_VIDEO_BITS_PER_PIXEL:
+            entry["flags"].append(f"noise-like: the video hardly compresses ({bits:.2f} bits per pixel per frame)")
+    return entry
+
+
+def experiment_arguments(stdout):
+    """The model, prompt and input images an experiment ran with, from its stdout.txt."""
+    found = {}
+    try:
+        lines = stdout.read_text(errors="replace").splitlines() if stdout.is_file() else []
+    except OSError:
+        lines = []
+    for line in lines:
+        if (match := EXPERIMENT_ARGUMENT.search(line)) and match.group(1) not in found:
+            try:
+                value = ast.literal_eval(match.group(2))
+            except (ValueError, SyntaxError):
+                value = match.group(2)
+            if isinstance(value, list) and len(value) == 1 and match.group(1) in ("prompt", "negative_prompt"):
+                value = value[0]
+            found[match.group(1)] = value
+    return found
+
+
+def fetch_input_image(source):
+    """The bytes of an input image named in an experiment's arguments, or why they were not fetched."""
+    if source.startswith("/app/data/"):
+        name = source.removeprefix("/app/data/")
+        path = ASSET_DATA / name
+        if not SAFE_NAME.fullmatch(name) or not path.is_file():
+            return None, "Not in this checkout's assets/data."
+        return path.read_bytes()[: MAX_INPUT_IMAGE_BYTES + 1], None
+    url = urlparse(source)
+    host = url.hostname or ""
+    if url.scheme != "https" or not any(host == each or host.endswith(f".{each}") for each in INPUT_IMAGE_HOSTS):
+        return None, "Only Hugging Face URLs and /app/data files are fetched."
+    try:
+        with urlopen(Request(source, headers={"User-Agent": "daily-benchmark-report"}), timeout=60) as response:
+            return response.read(MAX_INPUT_IMAGE_BYTES + 1), None
+    except (OSError, ValueError) as error:
+        return None, f"Download failed: {error}"
+
+
+@cache
+def input_image_preview(source, previews):
+    data, problem = fetch_input_image(source)
+    if problem:
+        return {"source": source, "error": problem}
+    if len(data) > MAX_INPUT_IMAGE_BYTES:
+        return {"source": source, "error": f"Larger than {MAX_INPUT_IMAGE_BYTES >> 20} MiB."}
+    previews.mkdir(parents=True, exist_ok=True)
+    target = previews / f"input-{len(list(previews.iterdir())):02d}.jpg"
+    if problem := ffmpeg_problem():
+        suffix = Path(urlparse(source).path).suffix.lower()
+        if MEDIA_KINDS.get(suffix) != "image":
+            return {"source": source, "error": problem}
+        target = target.with_suffix(suffix)
+        target.write_bytes(data)
+        return {"source": source, "preview": str(target), "note": problem}
+    try:
+        result = ffmpeg(["-i", "pipe:0", "-vf", SCALE, "-frames:v", "1", *JPEG_OUTPUT], data=data)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"source": source, "error": ffmpeg_error(error)}
+    if not (images := jpegs(result.stdout)):
+        return {"source": source, "error": "FFmpeg produced no preview."}
+    target.write_bytes(images[0])
+    return {"source": source, "preview": str(target)}
+
+
+def run_media(repo, run, section, current, media_dir):
+    """Every experiment's outputs in the run's benchmark artifacts, with previews for the agent."""
+    entry = {
+        "section": section,
+        "number": run["run_number"],
+        "url": run["html_url"],
+        "branch": run["head_branch"],
+        "experiments": [],
+    }
+    for arch in sorted({arch for arch, _ in current.keys()}):
+        download, problem = downloaded_artifact(repo, run["id"], f"{run['run_number']}-benchmarks-{arch}")
+        if problem:
+            entry.setdefault("errors", []).append(problem)
+            continue
+        for directory in sorted(download.iterdir()):
+            if not directory.is_dir() or directory.is_symlink() or not SAFE_NAME.fullmatch(directory.name):
+                continue
+            previews = media_dir / f"run-{run['id']}" / arch / directory.name
+            arguments = experiment_arguments(directory / "stdout.txt")
+            outputs = [
+                describe_output(path, previews)
+                for path in sorted(directory.iterdir())
+                if path.is_file() and not path.is_symlink() and path.suffix.lower() in MEDIA_KINDS
+            ]
+            images = arguments.pop("input_images", None) or []
+            entry["experiments"].append(
+                {
+                    "arch": arch,
+                    "experiment": directory.name,
+                    **arguments,
+                    "input_images": [
+                        input_image_preview(source, media_dir / "inputs")
+                        for source in (images if isinstance(images, list) else [images])
+                        if isinstance(source, str)
+                    ],
+                    "outputs": outputs,
+                    **({} if outputs else {"note": "No output files; the experiment failed or wrote none."}),
+                }
+            )
+    return entry
 
 
 def commit_list(compare):
@@ -781,14 +1061,22 @@ def main():
 
     failures = []
     regressions = []
+    media = []
     output = Path(os.environ.get("BENCHMARK_REPORT_DIR", "/tmp/gh-aw/agent"))
     output.mkdir(parents=True, exist_ok=True)
-    # The runner can keep /tmp between jobs, so an earlier run's logs are removed.
+    # The runner can keep /tmp between jobs, so an earlier run's logs and previews are removed.
     regression_logs = output / "regression-logs"
-    if regression_logs.is_symlink() or regression_logs.is_file():
-        regression_logs.unlink()
-    elif regression_logs.exists():
-        shutil.rmtree(regression_logs)
+    media_dir = output / "benchmark-media"
+    for stale in (regression_logs, media_dir):
+        if stale.is_symlink() or stale.is_file():
+            stale.unlink()
+        elif stale.exists():
+            shutil.rmtree(stale)
+
+    def check_outputs(run, section, current):
+        if current.keys():
+            media.append(run_media(repo, run, section, current, media_dir))
+            report.append("Its outputs are checked in the triage below.")
 
     if release_runs or not run_id:
         report.append("\n## Release branches")
@@ -814,6 +1102,7 @@ def main():
             report.append(benchmark_table(current, baselines, keys))
         else:
             report.append("**No benchmarks ran in this run**, so there is nothing to compare.")
+        check_outputs(run, "Release branches", current)
         if run["conclusion"] != "success":
             failures.append(failure_entry(repo, run, jobs, "release", "Release branches", fw, current, {}))
             report.append("Failure triage follows below.")
@@ -858,6 +1147,7 @@ def main():
                 if entry:
                     regressions.append(entry)
                     report.append(f"Slowdowns of {DEEP_DIVE_PERCENT:g}% or more are analysed in the triage below.")
+            check_outputs(run, title, current)
             if run["conclusion"] != "success":
                 if nightly:
                     extra["last_success"] = last_nightly_success(repo, nightly, run)
@@ -870,6 +1160,7 @@ def main():
 
     (output / "benchmark-failures.json").write_text(json.dumps(failures, indent=2))
     (output / "benchmark-regressions.json").write_text(json.dumps(regressions, indent=2))
+    (output / "benchmark-media.json").write_text(json.dumps(media, indent=2))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary_file:
         summary_file.write("\n\n".join(report) + "\n")
 

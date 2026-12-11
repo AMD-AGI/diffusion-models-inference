@@ -46,7 +46,8 @@ sandbox:
 network:
   allowed:
     - "https://nightly.repo.amd.com"
-timeout-minutes: 60
+# Benchmark failures can need several GPU jobs of up to an hour each.
+timeout-minutes: 180
 max-ai-credits: 1000
 max-daily-ai-credits: 3000
 
@@ -58,27 +59,67 @@ imports:
 
 ## Nightly ROCm
 
-Nightly ROCm builds this repository's images against the latest ROCm nightly
-packages; the dependency version is the ROCm nightly release, for example
-`20260328-1`. Its images are `amdsiloai/pytorch-xdit-core:nightly-<version>`
-(ROCm and PyTorch) and `amdsiloai/pytorch-xdit-staging:nightly-<version>` (with
-xDiT), where `<version>` is the context's `failure.dependency.version` or
-`failure.last_success.version`. Direct access to `https://nightly.repo.amd.com`
-is allowed.
+Nightly ROCm builds this repository's images against the newest ROCm build of
+TheRock. The dependency version is that build's wheel version, for example
+`10.4.0a20261210`, passed to the build as `ROCM_WHEEL_VERSION`. ROCm, PyTorch,
+torchvision, torchaudio and Triton are all wheels of that build, from the
+index `https://nightly.repo.amd.com/rocm/whl-next/`, which redirects to
+`/rocm/core/whl-next/`, so use `curl -L`. Direct access to
+`https://nightly.repo.amd.com` is allowed. Its images are
+`amdsiloai/pytorch-xdit-core:nightly-<version>` (ROCm and PyTorch) and
+`amdsiloai/pytorch-xdit-staging:nightly-<version>-temp` (with xDiT, the image
+the benchmarks ran on), where `<version>` is the context's
+`failure.dependency.version` or `failure.last_success.version`; they exist
+only if the run's image build got that far. A complete run also pushes the
+tuned `amdsiloai/pytorch-xdit-staging:nightly-<version>`.
 
-For ROCm packaging or header failures, read `docker/configure_rocm_native_repo.sh`
-and `docker/install_rocm_debs.sh` to identify the package repository and installed
-packages. Compare the failing nightly's `dists/stable/main/binary-amd64/Packages`
-index with the last successful nightly's index. Check package names, dependencies
-and versions, but do not stop just because names and dependencies are unchanged.
-Download only the relevant small development packages, verify their SHA256
-against the index, and use `dpkg-deb` to list or extract their contents. Compare
-the headers mentioned in the diagnostic, include paths, symlinks, version checks
-and fallback branches. A "header not found" diagnostic does not prove a package
-is absent: first check whether the header is installed under a different path.
+### Build failures
 
-For other failures, inspect the relevant upstream source or changes between the
-ROCm versions in the context.
+`docker/install_rocm_wheels.sh` installs the wheels in the `rocm_sdk` stage
+of `docker/Dockerfile.ci`, and `/opt/rocm` links to the `rocm-sdk-devel`
+tree in the venv; `docker/README.md` ("ROCm and PyTorch provenance") explains
+the build records. For packaging or header failures, compare the failing
+build's wheels with the last successful build's: the index lists each
+project's wheels at `<index>/<project>/`, for example `rocm-sdk-devel/`,
+`rocm-sdk-core/` and `rocm-sdk-libraries/`. A wheel is a zip archive: list it
+with `unzip -l` and print one file with `unzip -p <wheel> <path>`. The devel
+wheel is about 1 GB, so download a wheel only when its contents matter, into
+`/tmp/gh-aw/agent/`, and delete it when you are done. Compare the headers
+mentioned in the diagnostic, include paths, version checks and fallback
+branches between the two builds. A "header not found" diagnostic does not
+prove a file is absent: first check whether it is installed under a different
+path.
+
+For other build failures, inspect the relevant upstream source or the changes
+between the two ROCm builds.
+
+### Benchmark failures
+
+`.ci/run.py` runs each experiment in a fresh container and logs a failed one
+as `Experiment <name> failed to complete`; its error is in the experiment's
+`stderr.txt` in `benchmark_logs`.
+
+1. Find the first error there, for example with
+   `grep -n -E 'Traceback|Error|error:|HIP|hipError|rocBLAS|hipBLASLt|MIOpen|AITER' <file> | head -50`,
+   and read the lines around it. Multi-GPU experiments print one traceback per
+   rank; find the first rank that failed. Typical ROCm causes are HIP runtime
+   errors and memory access faults, hipBLASLt or rocBLAS finding no solution
+   for a GEMM, MIOpen failing to find or compile a kernel, AITER or Triton
+   kernels failing to build or launch, and RCCL errors in multi-GPU runs.
+   Check `stdout.txt` and `timings.json` to see how far the experiment got.
+2. Compare with `other_benchmark_logs`: the same experiment on the other
+   architecture, and experiments that passed on the same one. An error on one
+   architecture only points at its kernels or device libraries.
+3. Reproduce it on the GPUs with the `-temp` image above, one experiment per
+   job and `gpus` set to its GPU count, as the xDiT section's benchmark steps
+   describe for `.ci/run.py`. Running the same job on the last successful
+   build's image, if its tag still exists, shows whether the failure follows
+   the ROCm build or the runner.
+
+A fix here can pin an environment variable, a library option or a kernel
+choice in this repository's benchmark configs or Dockerfile, or work around a
+broken operation in this repository's code. A bug in a ROCm library itself is
+diagnosed, not repaired.
 
 ### Known issues in ROCm
 

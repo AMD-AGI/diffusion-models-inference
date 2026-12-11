@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       docker_build_args:
-        description: 'Dependency under test: ROCM_RELEASE_ID=<release> or XDIT_COMMIT=<sha>'
+        description: 'Dependency under test: ROCM_WHEEL_VERSION=<TheRock build> or XDIT_COMMIT=<sha>'
         required: true
         type: string
       upstream_patch:
@@ -64,7 +64,7 @@ jobs:
           BUILD_ARGS: ${{ inputs.docker_build_args }}
         run: |
           case "$BRANCH" in
-            auto-repair/rocm-run-*) pattern='^ROCM_RELEASE_ID=[0-9]{8}-[0-9]+$' ;;
+            auto-repair/rocm-run-*) pattern='^ROCM_WHEEL_VERSION=[0-9]+[.][0-9]+[.][0-9]+a[0-9]{8}$' ;;
             auto-repair/xdit-run-*) pattern='^XDIT_COMMIT=[0-9a-f]{40}$' ;;
             *) pattern= ;;
           esac
@@ -128,7 +128,7 @@ jobs:
       create_miopen_db_branch: false
       # A ROCm release changes every stage, so ROCm tests build clean; xDiT
       # tests reuse main's cache and rebuild only from ARG XDIT_COMMIT.
-      disable_docker_cache: ${{ startsWith(inputs.docker_build_args, 'ROCM_RELEASE_ID=') }}
+      disable_docker_cache: ${{ startsWith(inputs.docker_build_args, 'ROCM_WHEEL_VERSION=') }}
       export_docker_cache: false
       cache_scope: 'nightly-repair'
       benchmark_flags: "--tag nightly"

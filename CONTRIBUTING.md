@@ -213,6 +213,21 @@ out a different GPU, separates a general slowdown from a specific one, gives a
 likely cause with its evidence, and proposes a fix in this repository or in
 xDiT, or the check that would confirm the cause.
 
+The AI triage also checks every benchmark output of every analysed run. The
+collector downloads each run's `<run number>-benchmarks-<arch>` artifacts and
+reads each experiment's prompt, negative prompt and input images from its
+`stdout.txt`. It fetches the input images from Hugging Face or this
+repository's `assets/data`, which the image has as `/app/data`. With a static
+FFmpeg build, pinned by digest in the collector (`FFMPEG_IMAGE`) and run in
+Docker without network, it writes JPEG previews of at most 1024 pixels: each
+image, and a video's first, middle and last frame. It also measures luma and
+flags black or flat frames, frozen videos, and videos that hardly compress,
+like noise. Docker must be able to mount `RUNNER_TEMP`, where the artifacts
+are downloaded. The agent opens every preview and rates each output as ok,
+suspicious or broken against its prompt and inputs. A noise image compresses
+as well as a detailed one, so images get no noise flag, and only the agent's
+look catches them.
+
 With the `run_id` input, the report covers only that workflow run, waiting up
 to 15 minutes for it to complete, and its summary is titled with the run
 number; an xDiT Hardware Compat run without `--tag nightly` is reported as a
@@ -258,9 +273,13 @@ workflow before the agent runs if the run is not a failed run of that nightly,
 or if its repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists.
 To start over on a run, delete its branch. Otherwise it gathers the run's jobs,
 logs and first error, the dependency version under test, and the repository
-changes since the last successful nightly. For failed benchmarks it also
+changes since the last successful nightly. The version is the TheRock wheel
+build for ROCm, read from the "Newest ROCm build" line of the "Resolve latest
+ROCm nightly" job, and the xDiT commit for xDiT. For failed benchmarks it also
 extracts each failed experiment's logs (`stderr.txt`, `stdout.txt`, timings)
-from the run's `<run number>-benchmarks-<arch>` artifact. It also lists the
+from the run's `<run number>-benchmarks-<arch>` artifact, where the error is:
+the job log only points to that `stderr.txt`. For comparison, it extracts the
+same logs of the run's other experiments. It also lists the
 models in the runner's Hugging Face cache and, for xDiT, names the images the
 run and the last successful nightly benchmarked. The repair branch starts from the
 auto-repair run's own commit for ROCm, so repair a ROCm run on another branch
@@ -292,7 +311,7 @@ The agent then does one of two things:
   dependency version is known, the agent also starts
   [Nightly Repair Test](.github/workflows/nightly-repair-test.yml) through
   `call-workflow`. It runs Build and Benchmark on the branch with the nightly's
-  version (`ROCM_RELEASE_ID` or `XDIT_COMMIT`) on gfx950, with MIOpen tuning
+  version (`ROCM_WHEEL_VERSION` or `XDIT_COMMIT`) on gfx950, with MIOpen tuning
   and benchmarks with `--tag nightly`, and without the final image. ROCm tests
   build without the layer cache; xDiT tests reuse main's cache. Then it
   dispatches the [daily report](.github/workflows/daily-benchmark-report.md) for
@@ -407,9 +426,8 @@ includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
 and issues in this repository, and comment on its `auto-repair` issues; only Nightly
 Repair Test writes to xDiT, as described above. Each run is capped
-at 1000 AI credits, and each workflow at 3000 per day. ROCm runs time out after
-60 minutes and xDiT runs after 180, because xDiT benchmark failures can need
-several hour-long GPU jobs. After editing a workflow
+at 1000 AI credits, and each workflow at 3000 per day. Runs time out after
+180 minutes, because benchmark failures can need several hour-long GPU jobs. After editing a workflow
 or the shared component,
 regenerate the lock files with
 `gh aw compile nightly-rocm-auto-repair nightly-xdit-auto-repair` using gh-aw
