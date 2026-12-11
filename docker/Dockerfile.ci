@@ -101,6 +101,13 @@ ENV PATH="/opt/rocm/lib/llvm/bin:/opt/rocm/bin:$PATH" \
     HIP_CLANG_PATH=/opt/rocm/lib/llvm/bin \
     HIP_DEVICE_LIB_PATH=/opt/rocm/lib/llvm/amdgcn/bitcode \
     TRITON_HIP_LLD_PATH=/opt/rocm/lib/llvm/bin/ld.lld
+# rocThrust in TheRock builds since about 10.3.0a20261202 requires libhipcxx
+# (<hip/std/version>) and has no ::std fallback. The SDK ships libhipcxx only
+# under include/hipccl, which hipcc does not search. torch's complex.h includes
+# thrust, so every HIP extension build (AITER prebuild and runtime JIT,
+# torchaudio-style builds) needs it. The compiler adds this path after the -I
+# and -isystem paths and ignores it when the directory does not exist.
+ENV CPLUS_INCLUDE_PATH="/opt/rocm/include/hipccl"
 
 FROM base AS ffmpeg_builder
 # Reference: https://trac.ffmpeg.org/wiki/CompilationGuide/Ubuntu
