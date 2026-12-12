@@ -1,0 +1,55 @@
+diff --git a/xfuser/core/distributed/attention_a2a.py b/xfuser/core/distributed/attention_a2a.py
+index 9e6f3bd..6df6940 100644
+--- a/xfuser/core/distributed/attention_a2a.py
++++ b/xfuser/core/distributed/attention_a2a.py
+@@ -2,6 +2,7 @@
+ 
+ import ctypes
+ import inspect
++import os
+ import socket
+ 
+ import torch
+@@ -469,15 +470,39 @@ def configure_attention_a2a(
+     _activate_attention_a2a_config(resolved)
+ 
+ 
++def _loaded_hip_runtime() -> ctypes.CDLL | None:
++    """Return the HIP runtime this process has already loaded, or None.
++
++    The error slot belongs to that copy of the library. ROCm from TheRock's wheels ships only the
++    versioned libamdhip64.so.N outside its devel package, so the unversioned name may not resolve.
++    RTLD_NOLOAD never loads a second copy.
++    """
++    names = ["libamdhip64.so"]
++    try:
++        with open("/proc/self/maps") as maps:
++            for line in maps:
++                fields = line.split(maxsplit=5)
++                if len(fields) == 6 and os.path.basename(fields[5].strip()).startswith("libamdhip64.so"):
++                    names.append(fields[5].strip())
++    except OSError:
++        pass
++    for name in dict.fromkeys(names):
++        try:
++            return ctypes.CDLL(name, mode=os.RTLD_NOLOAD | os.RTLD_NOW)
++        except OSError:
++            continue
++    return None
++
++
+ def _clear_hip_error_left_by(what: str) -> None:
+     """Read and clear an error `what` left pending in HIP's per-thread last-error slot.
+ 
+     PyTorch reads that slot after its next kernel launch, so a stale error there fails whatever op
+     runs next.
+     """
+-    try:
+-        hip = ctypes.CDLL("libamdhip64.so")
+-    except OSError:
++    hip = _loaded_hip_runtime()
++    if hip is None:
++        logger.warning("Could not find the loaded HIP runtime to clear the error %s may have left pending", what)
+         return
+     error = hip.hipGetLastError()
+     if error:
