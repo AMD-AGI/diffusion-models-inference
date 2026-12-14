@@ -47,7 +47,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           sh_files=$(echo "$all_changed" | grep '\.sh$' || true)
-          wf_files=$(echo "$all_changed" | grep -E '^\.github/workflows/.*\.ya?ml$' || true)
+          # gh-aw generated lock files use Actions syntax newer than actionlint; gh aw compile validates them.
+          wf_files=$(echo "$all_changed" | grep -E '^\.github/workflows/.*\.ya?ml$' | grep -v '\.lock\.yml$' || true)
 
           {
             echo "shell=$( [ -n "$sh_files" ] && echo true || echo false )"
