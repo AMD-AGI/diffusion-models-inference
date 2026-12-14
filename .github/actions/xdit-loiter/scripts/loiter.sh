@@ -38,6 +38,49 @@ api() {
     printf '%s' "$response"
 }
 
+# Prints who merged the pull request that put the given xDiT commit on the default branch, or
+# nothing if the commit is not the merge commit of such a pull request. GitHub records the
+# merger; a commit's author is chosen by whoever creates the commit.
+commit_merger() {
+    local sha=$1 pulls number pull
+    pulls=$(api "repos/${XDIT_REPO}/commits/${sha}/pulls?per_page=100") || return
+    number=$(printf '%s' "$pulls" | jq -r --arg sha "$sha" '
+        [.[] | select(.merged_at != null
+                      and .base.ref == .base.repo.default_branch
+                      and ((.merge_commit_sha // "") | ascii_downcase) == ($sha | ascii_downcase))
+             | .number] | first // empty') || return
+    [[ -n "$number" ]] || return 0
+    # The list form of a pull request has no merged_by.
+    pull=$(api "repos/${XDIT_REPO}/pulls/${number}") || return
+    printf '%s' "$pull" | jq -r --arg sha "$sha" '
+        select(.merged == true
+               and ((.merge_commit_sha // "") | ascii_downcase) == ($sha | ascii_downcase))
+        | .merged_by.login // empty'
+}
+
+# A request counts only if xDiT's own workflow file produced it. A pull_request run uses the
+# workflow file from the pull request, which could publish any request under the name of
+# whoever triggered that run.
+is_request_run() {
+    local event=$1 repo=$2 path=$3
+    [[ "$event" =~ ^(schedule|workflow_dispatch|issue_comment)$ ]] &&
+        [[ "${repo,,}" == "${XDIT_REPO,,}" ]] &&
+        [[ "$path" == ".github/workflows/${XDIT_WORKFLOW}" ]]
+}
+
+# Prints "branch" or "tag" if the name is one in this repository, or nothing if it is neither.
+amd_ref_kind() {
+    local ref=$1 kind refs
+    for kind in heads tags; do
+        # matching-refs matches by prefix, so the exact name is picked out below.
+        refs=$(api "repos/${GITHUB_REPOSITORY}/git/matching-refs/${kind}/${ref}?per_page=100") || return
+        if printf '%s' "$refs" | jq -e --arg ref "refs/${kind}/${ref}" 'any(.[]?; .ref == $ref)' >/dev/null; then
+            [[ "$kind" == heads ]] && echo branch || echo tag
+            return 0
+        fi
+    done
+}
+
 # Hand the watch over only on a clean exit; cancellation and timeout kill the shell first.
 relaunch() {
     local elapsed attempt delay=15 response status auth_failed=false
@@ -103,7 +146,7 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
     fi
 
     if ! rows=$(printf '%s' "$candidates" | jq -c \
-        '[(.workflow_runs | select(type == "array"))[] | {id, attempt: .run_attempt, workflow_id, event, sha: .head_sha, actor: (.triggering_actor.login // .actor.login // ""), title: (.display_title // "")}]' \
+        '[(.workflow_runs | select(type == "array"))[] | {id, attempt: .run_attempt, workflow_id, event, repo: (.head_repository.full_name // ""), path: (.path // ""), sha: .head_sha, actor: (.triggering_actor.login // .actor.login // ""), title: (.display_title // "")}]' \
         2>/dev/null); then
         echo "xDiT run list had an unexpected shape; retrying after the poll interval"
         sleep "$POLL_INTERVAL_SECONDS"
@@ -117,6 +160,12 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
         current_workflow_id=$(echo "$rows" | jq -r ".[$i].workflow_id")
         sha=$(echo "$rows" | jq -r ".[$i].sha")
         origin_event=$(echo "$rows" | jq -r ".[$i].event")
+
+        if ! is_request_run "$origin_event" \
+            "$(echo "$rows" | jq -r ".[$i].repo")" "$(echo "$rows" | jq -r ".[$i].path")"; then
+            echo "xDiT run ${xrun}: not a scheduled, manual or comment run of xDiT's own workflow, skipping"
+            continue
+        fi
 
         # A restarted xDiT wait job has a new run ID but carries the initial human-triggered run ID
         # in its title. Deduplicating on that stable ID prevents a second heavy build.
@@ -136,8 +185,11 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
                 continue
             fi
             origin_workflow_id=$(printf '%s' "$origin" | jq -r '.workflow_id // ""')
-            if [[ "$origin_workflow_id" != "$current_workflow_id" ]]; then
-                echo "xDiT run ${xrun}: origin run is not from the same workflow, skipping"
+            if [[ "$origin_workflow_id" != "$current_workflow_id" ]] ||
+               ! is_request_run "$(printf '%s' "$origin" | jq -r '.event // ""')" \
+                   "$(printf '%s' "$origin" | jq -r '.head_repository.full_name // ""')" \
+                   "$(printf '%s' "$origin" | jq -r '.path // ""')"; then
+                echo "xDiT run ${xrun}: origin run is not a request run of the same workflow, skipping"
                 continue
             fi
             actor=$(printf '%s' "$origin" | jq -r '.triggering_actor.login // .actor.login // ""')
@@ -145,7 +197,9 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
             origin_event=$(printf '%s' "$origin" | jq -r '.event // ""')
         fi
 
-        if ! printf '%s\n' "$allowed" | grep -Fxqi "$actor"; then
+        # Nobody triggers a scheduled run: GitHub attributes it to whoever last changed the cron
+        # line, so a scheduled request is judged only by its commit, below.
+        if [[ "$origin_event" != schedule ]] && ! printf '%s\n' "$allowed" | grep -Fxqi "$actor"; then
             echo "xDiT run ${xrun}: actor not in allow-list, skipping"
             continue
         fi
@@ -229,6 +283,24 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
             continue
         fi
 
+        # Every request, whoever triggered it, runs only a commit that an allow-listed actor
+        # merged into xDiT's default branch.
+        api_status=0
+        merger=$(commit_merger "$sha") || api_status=$?
+        [[ "$api_status" -ne "$AUTH_FAILURE_STATUS" ]] || fail_auth
+        if [[ "$api_status" -ne 0 ]]; then
+            echo "xDiT run ${xrun}: the pull request of commit ${sha} could not be looked up, skipping"
+            continue
+        fi
+        if [[ -z "$merger" ]]; then
+            echo "xDiT run ${xrun}: commit ${sha} is not the merge commit of a pull request on the default branch, skipping"
+            continue
+        fi
+        if ! printf '%s\n' "$allowed" | grep -Fxqi "$merger"; then
+            echo "xDiT run ${xrun}: commit ${sha} was merged by '${merger}', who is not in the allow-list, skipping"
+            continue
+        fi
+
         # Architectures stay out of this check: the hardware workflow resolves
         # architecture tags once it knows which runners the request landed on.
         if ! normalize_benchmark_selection "$requested_benchmarks" "" "$use_xdit_configs" >/dev/null; then
@@ -253,9 +325,23 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
             continue
         fi
 
+        # actions/checkout would also take refs/pull/<n>/head or a commit SHA, either of which
+        # can name code from a fork, so the ref must be a branch or tag of this repository.
         if [[ ! "$amd_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] ||
+           [[ "${amd_ref,,}" == refs/* || "$amd_ref" =~ ^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$ ]] ||
            ! git check-ref-format "refs/heads/${amd_ref}" >/dev/null 2>&1; then
             echo "xDiT run ${xrun}: invalid AMD ref '${amd_ref}', skipping"
+            continue
+        fi
+        api_status=0
+        amd_ref_found=$(amd_ref_kind "$amd_ref") || api_status=$?
+        [[ "$api_status" -ne "$AUTH_FAILURE_STATUS" ]] || fail_auth
+        if [[ "$api_status" -ne 0 ]]; then
+            echo "xDiT run ${xrun}: AMD ref '${amd_ref}' could not be looked up, skipping"
+            continue
+        fi
+        if [[ -z "$amd_ref_found" ]]; then
+            echo "xDiT run ${xrun}: AMD ref '${amd_ref}' is not a branch or tag of ${GITHUB_REPOSITORY}, skipping"
             continue
         fi
 

@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/../../../scripts/container-name.sh"
 # shellcheck disable=SC1091
+source "${SCRIPT_DIR}/../../../scripts/container-output.sh"
+# shellcheck disable=SC1091
 source "${SCRIPT_DIR}/../../../scripts/with-brr.sh"
 
 USE_XDIT_CONFIGS=${USE_XDIT_CONFIGS:-false}
@@ -32,10 +34,18 @@ case "$USE_XDIT_CONFIGS" in
     ;;
 esac
 
+# The work root is mounted read-only, so that code in a container cannot change what the
+# runner executes afterwards. Each container writes its results and its MIOpen user DB to
+# these directories of its own, and they are copied to the workspace when it exits.
+CONTAINER_OUTPUT_DIR=/var/tmp/benchmark-output
+CONTAINER_USER_DB=/var/tmp/miopen-userdb
+HOST_USER_DB="$GITHUB_WORKSPACE/data/miopen/userdb"
+
 MIOPEN_USER_DB_PATH_ARGS=()
 if [ "$BENCHMARK_ONLY" != "true" ]; then
   MIOPEN_USER_DB_PATH_ARGS=(
-    -e "MIOPEN_USER_DB_PATH=$GITHUB_WORKSPACE/data/miopen/userdb"
+    -e "MIOPEN_USER_DB_PATH=$CONTAINER_USER_DB"
+    -e "HOST_MIOPEN_USER_DB_PATH=$HOST_USER_DB"
   )
 fi
 
@@ -62,6 +72,27 @@ BENCHMARK_OUTPUT_DIR="$GITHUB_WORKSPACE/$OUTPUT_DIR/$ARCH"
 CONTAINER_NAME="$(container_name xdit-bench)"
 echo "Running benchmarks as container '$CONTAINER_NAME'." >&2
 
+remove_container() {
+  docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+}
+
+# Containers are not started with --rm: this copies their output out, then removes them.
+collect_output() {
+  local failed=0
+  mkdir -p "$BENCHMARK_OUTPUT_DIR"
+  docker_cp_regular "$CONTAINER_NAME:$CONTAINER_OUTPUT_DIR/." "$BENCHMARK_OUTPUT_DIR/" || failed=1
+  if [ "$BENCHMARK_ONLY" != "true" ]; then
+    mkdir -p "$HOST_USER_DB"
+    docker_cp_regular "$CONTAINER_NAME:$CONTAINER_USER_DB/." "$HOST_USER_DB/" || failed=1
+  fi
+  remove_container
+  return "$failed"
+}
+
+remove_container
+# Also on an early exit or a cancelled job, so partial results still reach the upload steps.
+trap 'collect_output >/dev/null 2>&1 || true' EXIT
+
 # Preserve the legacy visibility on the direct path. In brr mode the client
 # inside the container replaces this value after receiving its allocation.
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
@@ -70,10 +101,9 @@ DOCKER_ARGS=(
   --security-opt seccomp=unconfined
   --device=/dev/kfd
   --device=/dev/dri
-  --rm
   --shm-size 128G
   --name "$CONTAINER_NAME"
-  --mount "type=bind,src=$RUNNER_WORK_ROOT,dst=$RUNNER_WORK_ROOT"
+  --mount "type=bind,src=$RUNNER_WORK_ROOT,dst=$RUNNER_WORK_ROOT,readonly"
   "${HF_CACHE_DOCKER_ARGS[@]}"
   "${MIOPEN_USER_DB_PATH_ARGS[@]}"
   "${DETERMINISM_ARGS[@]}"
@@ -81,9 +111,8 @@ DOCKER_ARGS=(
   -e OMP_NUM_THREADS=16
   -e HF_TOKEN="$HF_TOKEN"
   -e CI_RUN_PY_COLLECT_MIOPEN_DRIVER_COMMANDS=1
-  -e BENCHMARK_OUTPUT_DIR="$BENCHMARK_OUTPUT_DIR"
-  -e HOST_UID="$(id -u)"
-  -e HOST_GID="$(id -g)"
+  -e BENCHMARK_OUTPUT_DIR="$CONTAINER_OUTPUT_DIR"
+  -e HOST_BENCHMARK_OUTPUT_DIR="$BENCHMARK_OUTPUT_DIR"
   -e GITHUB_WORKSPACE
   -e CONFIG_DIR="$CONFIG_DIR"
 )
@@ -110,16 +139,27 @@ RESOLVE_GFX_TAG='
     fi
 '
 
+# run.py adds to results.csv, the determinism report, and the MIOpen workload manifest that
+# earlier experiments of the sweep left in the results directory, and MIOpen adds to its
+# user DB. Each container starts from the copies in the workspace.
 # shellcheck disable=SC2016
 RUN_BENCHMARKS='
-    umask 000
+    mkdir -p "$BENCHMARK_OUTPUT_DIR" || exit 1
+    for entry in "$HOST_BENCHMARK_OUTPUT_DIR"/*; do
+      if [ -f "$entry" ] || { [ -d "$entry" ] && [ "${entry##*/}" = miopen_workloads ]; }; then
+        cp -r "$entry" "$BENCHMARK_OUTPUT_DIR/" || exit 1
+      fi
+    done
+    if [ -n "${HOST_MIOPEN_USER_DB_PATH:-}" ]; then
+      mkdir -p "$MIOPEN_USER_DB_PATH" || exit 1
+      if [ -d "$HOST_MIOPEN_USER_DB_PATH" ]; then
+        cp -r "$HOST_MIOPEN_USER_DB_PATH/." "$MIOPEN_USER_DB_PATH/" || exit 1
+      fi
+    fi
     python3 /app/.ci/run.py $FLAGS "$@" \
       --results-directory "$BENCHMARK_OUTPUT_DIR" \
       --csv-output-path "$BENCHMARK_OUTPUT_DIR/results.csv" \
-      "${CONFIGS[@]}";
-    STATUS=$?
-    source "$GITHUB_WORKSPACE/scripts/fix-workspace-permissions.sh";
-    exit "$STATUS"
+      "${CONFIGS[@]}"
 '
 
 # shellcheck disable=SC2016
@@ -149,11 +189,16 @@ if ! brr_is_usable; then
     PREFLIGHT=$REQUIRE_MATCH
   fi
   # No brr: one container owns the node for the whole sweep.
+  STATUS=0
   docker run "${DOCKER_ARGS[@]}" \
     -e BENCHMARK_FLAGS="$EFFECTIVE_BENCHMARK_FLAGS" \
     "$DOCKER_IMAGE" \
-    bash -c "$RESOLVE_GFX_TAG$PREFLIGHT$RUN_BENCHMARKS"
-  exit 0
+    bash -c "$RESOLVE_GFX_TAG$PREFLIGHT$RUN_BENCHMARKS" || STATUS=$?
+  if ! collect_output && [ "$STATUS" -eq 0 ]; then
+    echo "::error::Benchmark results could not be copied out of the container." >&2
+    STATUS=1
+  fi
+  exit "$STATUS"
 fi
 
 prepare_brr_container
@@ -170,6 +215,7 @@ PLAN=$(docker run "${DOCKER_ARGS[@]}" \
   -e BENCHMARK_FLAGS="$EFFECTIVE_BENCHMARK_FLAGS" \
   "$DOCKER_IMAGE" \
   bash -c "$RESOLVE_GFX_TAG$LIST_EXPERIMENTS")
+remove_container
 
 if [ "$USE_XDIT_CONFIGS" = true ] &&
    ! printf '%s' "$PLAN" | jq -se 'length == 1 and (.[0] | type == "array" and length > 0)' >/dev/null; then
@@ -233,6 +279,10 @@ while IFS=$'\t' read -r NAME GPUS CLEAR_CACHE; do
     -e BENCHMARK_FLAGS="$EXPERIMENT_FLAGS" \
     "$DOCKER_IMAGE" \
     bash -c "$RESOLVE_GFX_TAG$RUN_BENCHMARKS" -- --command-wrapper "${BRR_CONTAINER_LAUNCH[0]}" || STATUS=$?
+  if ! collect_output && [ "$STATUS" -eq 0 ]; then
+    echo "::error::Results of $NAME could not be copied out of the container." >&2
+    STATUS=1
+  fi
   echo "::endgroup::"
 
   if [ "$STATUS" -ne 0 ]; then

@@ -27,7 +27,7 @@ inputs:
     description: 'Maximum time to watch before handing over to a fresh poller'
     required: true
   allowed_actors:
-    description: 'Comma-separated xDiT actor logins allowed to use GPU capacity'
+    description: 'Comma-separated GitHub logins allowed to request xDiT hardware runs and to merge the xDiT commits they test'
     required: true
 
 runs:
