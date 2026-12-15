@@ -52,8 +52,8 @@ safe-outputs:
   call-workflow:
     workflows: [nightly-repair-test]
     max: 1
-  # Actions may not open pull requests here, so a fix is pushed to a branch with an issue
-  # linking it. Changes under .github/ are refused: the repair test runs the branch's local
+  # Actions may not open pull requests here, so a fix is pushed to a branch that GitHub links to
+  # the fix's issue: a pull request from it is linked too, and merging that closes the issue. Changes under .github/ are refused: the repair test runs the branch's local
   # actions with secrets. A later attempt (the attempt input, set by nightly-repair-test.yml)
   # adds a commit to the branch and comments on its issue.
   jobs:
@@ -153,12 +153,12 @@ safe-outputs:
               case "$file" in .github/*) fail "The patch changes $file; repairs may not change .github/." ;; esac
             done
             run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -q -m "Auto-repair: $title" -m "Attempt $ATTEMPT, proposed by $run_url"
-            git_auth push -q origin "HEAD:refs/heads/$branch"
-
             repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            commit() {
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -q -m "Auto-repair: $title" -m "Attempt $ATTEMPT, proposed by $run_url" "$@"
+            }
             gh label create auto-repair --description "Automatic nightly repair attempts" 2>/dev/null || true
             issue=
             if [ "$ATTEMPT" != 1 ]; then
@@ -169,6 +169,8 @@ safe-outputs:
               issue=${issue%%$'\n'*}
             fi
             if [ -n "$issue" ]; then
+              commit
+              git_auth push -q origin "HEAD:refs/heads/$branch"
               sha=$(git rev-parse HEAD)
               { printf '### Attempt %s: %s\n\n' "$ATTEMPT" "$title"; cat "$body"
                 printf '\n\n---\nCommit [`%s`](%s/commit/%s) on `%s`, proposed by [this run](%s).\n' \
@@ -179,7 +181,37 @@ safe-outputs:
               printf '\n\n---\nBranch [`%s`](%s/tree/%s) ([changes](%s/compare/%s...%s)), proposed by [this run](%s).\n' \
                 "$branch" "$repo_url" "$branch" "$repo_url" "$base" "$branch" "$run_url" >>"$body"
               url=$(gh issue create --title "[auto-repair] $title" --label auto-repair --body-file "$body")
-              echo "Pushed $branch and opened $url."
+              number=${url##*/}
+              # Merging the commit into the default branch closes the issue, as merging a linked branch's pull request does.
+              commit -m "Fixes #$number"
+              linked=false
+              if [ "$ATTEMPT" = 1 ]; then
+                # GitHub links only a branch it creates for the issue, so the branch starts at the base
+                # commit, under the issue's Development section, and the push fast-forwards it.
+                node=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq .node_id)
+                if error=$(gh api graphql -f issue="$node" -f oid="$base" -f name="$branch" -f query='
+                    mutation($issue: ID!, $oid: GitObjectID!, $name: String!) {
+                      createLinkedBranch(input: {issueId: $issue, oid: $oid, name: $name}) { linkedBranch { id } }
+                    }' 2>&1 >/dev/null); then
+                  linked=true
+                else
+                  echo "::warning::Could not link $branch to #$number, so it is pushed unlinked: $error"
+                fi
+              fi
+              if ! git_auth push -q origin "HEAD:refs/heads/$branch"; then
+                if [ "$linked" = true ]; then
+                  git_auth push -q origin --delete "refs/heads/$branch" || echo "::warning::Could not delete $branch."
+                fi
+                gh issue close "$number" --reason "not planned" \
+                  --comment "Pushing \`$branch\` failed in [this run]($run_url), so there is no repair to review." ||
+                  echo "::warning::Could not close $url."
+                fail "Could not push $branch; closed $url."
+              fi
+              if [ "$linked" = true ]; then
+                echo "Opened $url and pushed $branch, linked to it."
+              else
+                echo "Opened $url and pushed $branch."
+              fi
             fi
             { echo "status=success"; echo "url=$url"; } >>"$GITHUB_OUTPUT"
     # A transient failure is re-run instead of repaired. The script re-runs only a failed run

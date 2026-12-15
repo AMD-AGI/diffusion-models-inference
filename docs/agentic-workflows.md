@@ -148,9 +148,15 @@ described below.
 
 The agent then does one of three things:
 
-- **Repair**: it writes its change as a patch. A separate job pushes the patch as
-  one commit to the repair branch and opens an issue labelled `auto-repair`
-  describing the change and linking the branch. No pull request is created.
+- **Repair**: it writes its change as a patch. A separate job opens an issue
+  labelled `auto-repair` describing the change, creates the repair branch from
+  the issue with GitHub's `createLinkedBranch`, and pushes the patch to it as one
+  commit that says `Fixes #<issue>`. The branch is listed under the issue's
+  Development section, a pull request from it is linked to the issue, and
+  merging that pull request, or the commit, into the default branch closes the
+  issue. No pull request is created. If GitHub refuses to link the branch, the
+  job pushes it unlinked with a warning; if the push fails, it deletes the branch
+  and closes the issue.
   Nothing is pushed unless threat detection concludes `success`, and patches
   that change nothing or touch `.github/` are refused. When the
   dependency version is known, the agent also starts
