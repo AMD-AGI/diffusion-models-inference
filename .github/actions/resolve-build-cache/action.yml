@@ -19,7 +19,9 @@ inputs:
     description: 'Git ref being built; the cache scope is derived from it'
     required: true
   cache_scope:
-    description: 'Explicit cache scope, overrides the ref-derived one'
+    description: >-
+      Explicit cache scope, overrides the ref-derived one. Only a build of main
+      run from main can export to the scope main.
     required: false
     default: ''
   extra_cache_from:
