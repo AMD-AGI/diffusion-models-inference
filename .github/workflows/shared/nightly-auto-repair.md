@@ -162,10 +162,11 @@ safe-outputs:
             gh label create auto-repair --description "Automatic nightly repair attempts" 2>/dev/null || true
             issue=
             if [ "$ATTEMPT" != 1 ]; then
-              # Every repair issue ends with the branch link written below.
-              issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
-                jq -r --arg needle "Branch [\`$branch\`](" \
-                  'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
+              # Every repair issue ends with the branch link written below; the newest match is used.
+              issue=$(NEEDLE="Branch [\`$branch\`](" gh api --paginate \
+                "repos/$GITHUB_REPOSITORY/issues?labels=auto-repair&state=all&per_page=100" \
+                --jq '.[] | select(.pull_request == null and (.title | startswith("[auto-repair] ")) and ((.body // "") | contains(env.NEEDLE))) | .number')
+              issue=${issue%%$'\n'*}
             fi
             if [ -n "$issue" ]; then
               sha=$(git rev-parse HEAD)

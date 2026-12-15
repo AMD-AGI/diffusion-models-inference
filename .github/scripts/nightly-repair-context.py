@@ -214,8 +214,8 @@ def previous_test(repo, name, run_id, logs_dir):
 def repair_issue(repo, branch):
     # push-repair-branch ends every repair issue with this branch link.
     needle = f"Branch [`{branch}`]("
-    issues = report.api(f"repos/{repo}/issues?labels=auto-repair&state=all&per_page=100")
-    for issue in issues:
+    issues = report.api_pages(f"repos/{repo}/issues?labels=auto-repair&state=all&per_page=100")
+    for issue in (issue for page in issues for issue in page):
         if (
             "pull_request" not in issue
             and issue["title"].startswith("[auto-repair] ")
@@ -232,7 +232,7 @@ def tracked_issues(repo, now=None):
     """
     since = (now or datetime.now(timezone.utc)) - timedelta(days=ISSUE_LOOKBACK_DAYS)
     try:
-        issues = report.api(
+        pages = report.api_pages(
             f"repos/{repo}/issues?labels=auto-repair&state=all&sort=created&direction=desc&per_page=100"
         )
     except subprocess.CalledProcessError:
@@ -246,7 +246,8 @@ def tracked_issues(repo, now=None):
             "created_at": issue["created_at"],
             "closed_at": issue["closed_at"],
         }
-        for issue in issues
+        for page in pages
+        for issue in page
         if "pull_request" not in issue
         and (issue["state"] == "open" or report.timestamp(issue["closed_at"] or issue["created_at"]) >= since)
     ]

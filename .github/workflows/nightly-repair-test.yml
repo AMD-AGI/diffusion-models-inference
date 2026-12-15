@@ -109,9 +109,30 @@ jobs:
           echo "::error::push_repair_branch did not finish within 10 minutes."
           exit 1
 
+  # The test builds the agent-written repair branch and runs its code with the Docker Hub and
+  # Hugging Face secrets, so a required reviewer of the auto-repair-test environment approves
+  # it first. GitHub creates a missing environment without reviewers, so the job fails then.
+  approve:
+    name: Approve repair test
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: auto-repair-test
+    steps:
+      - name: Check that the environment requires a reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: auto-repair-test
+        run: |
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" --jq '[.protection_rules[]?.type] | join(",")')
+          if [[ ",$rules," != *,required_reviewers,* ]]; then
+            echo "::error::The $ENVIRONMENT environment has no required reviewers, so the test was not approved."
+            exit 1
+          fi
+
   test:
     name: Build and benchmark repair
-    needs: [prepare]
+    needs: [prepare, approve]
     # build-and-benchmark's MIOpen DB branch job requests contents: write even when skipped.
     permissions:
       contents: write
@@ -141,8 +162,8 @@ jobs:
 
   report:
     name: Request benchmark report
-    needs: [prepare, test]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    needs: [approve, test]
+    if: ${{ !cancelled() && needs.approve.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -165,7 +186,7 @@ jobs:
   # test failure as previous_run.
   conclude:
     name: Conclude repair attempt
-    needs: [prepare, test]
+    needs: [prepare, approve, test]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -184,7 +205,11 @@ jobs:
           # The calling run's dispatch input, set by a maintainer or by this job, never by the agent.
           ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
           PREPARE: ${{ needs.prepare.result }}
+          APPROVE: ${{ needs.approve.result }}
           TEST: ${{ needs.test.result }}
+          PATCH: ${{ inputs.upstream_patch }}
+          UPSTREAM_TITLE: ${{ inputs.upstream_title }}
+          UPSTREAM_BODY: ${{ inputs.upstream_body }}
         run: |
           set -euo pipefail
           if ! [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
@@ -197,8 +222,21 @@ jobs:
           next=$((ATTEMPT + 1))
           if [ "$PREPARE" != success ]; then
             message="⚠️ Attempt $ATTEMPT was not tested because its push failed ([run]($run_url)). The repair stops here."
+          elif [ "$APPROVE" != success ]; then
+            message="⚠️ Attempt $ATTEMPT was not tested because its test was not approved, or the auto-repair-test environment has no required reviewers ([run]($run_url)). The repair stops here."
           elif [ "$TEST" = success ]; then
             message="✅ Attempt $ATTEMPT passed its repair test ([run]($run_url)). \`$BRANCH\` is ready for review."
+            if [ -n "$PATCH" ] && [[ "$BRANCH" == auto-repair/xdit-run-* ]]; then
+              message+=" Offering \`$PATCH\` to xDiT waits for approval in the xdit-upstream environment; the [run]($run_url)'s summary shows the proposed pull request."
+              # The upstream job's reviewers approve exactly this; the body is shown raw, in a fence longer than any it holds.
+              fence='```'
+              while [[ "$UPSTREAM_BODY" == *"$fence"* ]]; do fence+='`'; done
+              { printf '## Proposed xDiT pull request\n\n'
+                printf "Approve the \`upstream\` job in the xdit-upstream environment to open this as a draft pull request.\n\n"
+                printf -- "- **Patch:** [\`%s\`](%s/%s/blob/%s/%s)\n" "$PATCH" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$BRANCH" "$PATCH"
+                printf -- '- **Title:** %s\n- **Body:**\n\n%smarkdown\n%s\n%s\n' "$UPSTREAM_TITLE" "$fence" "$UPSTREAM_BODY" "$fence"
+              } >>"$GITHUB_STEP_SUMMARY"
+            fi
           elif [ "$TEST" != failure ]; then
             message="⚠️ The repair test of attempt $ATTEMPT ended as $TEST ([run]($run_url)). The repair stops here."
           elif [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
@@ -211,10 +249,11 @@ jobs:
           fi
           echo "$message"
 
-          # push_repair_branch ends every repair issue with this branch link.
-          issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
-            jq -r --arg needle "Branch [\`$BRANCH\`](" \
-              'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
+          # push_repair_branch ends every repair issue with this branch link; the newest match is used.
+          issue=$(NEEDLE="Branch [\`$BRANCH\`](" gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/issues?labels=auto-repair&state=all&per_page=100" \
+            --jq '.[] | select(.pull_request == null and (.title | startswith("[auto-repair] ")) and ((.body // "") | contains(env.NEEDLE))) | .number')
+          issue=${issue%%$'\n'*}
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$message"
           else
@@ -224,16 +263,30 @@ jobs:
   # Offers xDiT a fix to its own code once the test has built and benchmarked it: the
   # patch as tested, on a branch in xdit-project/xDiT based on the tested commit, as a
   # draft pull request. This workflow runs only after threat detection concluded success.
+  # The patch, title and body are agent-written and go public in another project, so a
+  # required reviewer of the xdit-upstream environment approves the offer first.
   upstream:
     name: Offer the fix to xDiT
     needs: [prepare, test, conclude]
     if: ${{ !cancelled() && needs.test.result == 'success' && inputs.upstream_patch != '' && startsWith(inputs.git_branch, 'auto-repair/xdit-run-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: xdit-upstream
     permissions:
       contents: read
       issues: write
     steps:
+      # GitHub creates a missing environment without reviewers, so nothing is offered then.
+      - name: Check that the environment requires a reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: xdit-upstream
+        run: |
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" --jq '[.protection_rules[]?.type] | join(",")')
+          if [[ ",$rules," != *,required_reviewers,* ]]; then
+            echo "::error::The $ENVIRONMENT environment has no required reviewers, so nothing was offered to xDiT."
+            exit 1
+          fi
       - name: Push the tested patch to xDiT and open a draft pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -319,10 +372,11 @@ jobs:
           fi
           echo "Pushed $upbranch to $UPSTREAM: $url"
 
-          # push_repair_branch ends every repair issue with this branch link.
-          issue=$(gh issue list --label auto-repair --state all --limit 100 --json number,title,body |
-            jq -r --arg needle "Branch [\`$BRANCH\`](" \
-              'map(select((.title | startswith("[auto-repair] ")) and ((.body // "") | contains($needle))))[0].number // empty')
+          # push_repair_branch ends every repair issue with this branch link; the newest match is used.
+          issue=$(NEEDLE="Branch [\`$BRANCH\`](" gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/issues?labels=auto-repair&state=all&per_page=100" \
+            --jq '.[] | select(.pull_request == null and (.title | startswith("[auto-repair] ")) and ((.body // "") | contains(env.NEEDLE))) | .number')
+          issue=${issue%%$'\n'*}
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "⬆️ Offered \`$PATCH\` to $UPSTREAM as draft pull request $url and requested \`/ci-rocm run_tests=true\` on it."
           else

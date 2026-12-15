@@ -30,6 +30,13 @@ sandbox:
     id: awf
     version: "0.29.11"
     checksums-sha256: "d520f7716e3ee942490e1823b0f6c73b5933172961115bf702d22850d8a6f527"
+    # checksums-sha256 covers AWF's binaries, not its images; gh-aw v1.2.1 has no digests for
+    # 0.29.11, so these pin the release's multi-arch indexes. Update them with the version.
+    images:
+      squid: ghcr.io/github/gh-aw-firewall/squid:0.29.11@sha256:861739ecf924dd2db5e5fb652db2ad82aaafd1615623297ddabc8f41a36b2847
+      agent: ghcr.io/github/gh-aw-firewall/agent:0.29.11@sha256:8774a73c351395b41d2ad0af4ddb4689007c67de3cd08bd9f43bb8a0e300690e
+      api-proxy: ghcr.io/github/gh-aw-firewall/api-proxy:0.29.11@sha256:88d2d0e315a504d93fd4fb8847fd0f6b7f4469f41a6fc6047b3dc9654c56ab2c
+      build-tools: ghcr.io/github/gh-aw-firewall/build-tools:0.29.11@sha256:189796a0de5dc7881c18fb70c24a714060c0efec66bd6a65e3d6fc65bd25a8a4
     # Extra CA for the API proxy, from the runner's AWF_API_PROXY_CA_CERT (empty when
     # unset): AMD's network routes the Copilot API through a TLS-intercepting proxy.
     ca-cert: /opt/awf-api-proxy-ca.crt
