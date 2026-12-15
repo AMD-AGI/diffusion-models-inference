@@ -146,7 +146,7 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
     fi
 
     if ! rows=$(printf '%s' "$candidates" | jq -c \
-        '[(.workflow_runs | select(type == "array"))[] | {id, attempt: .run_attempt, workflow_id, event, repo: (.head_repository.full_name // ""), path: (.path // ""), sha: .head_sha, actor: (.triggering_actor.login // .actor.login // ""), title: (.display_title // "")}]' \
+        '[(.workflow_runs | select(type == "array"))[] | {id, attempt: .run_attempt, workflow_id, event, repo: (.head_repository.full_name // ""), path: (.path // ""), sha: .head_sha, actor: (.triggering_actor.login // .actor.login // ""), requester: (.actor.login // ""), title: (.display_title // "")}]' \
         2>/dev/null); then
         echo "xDiT run list had an unexpected shape; retrying after the poll interval"
         sleep "$POLL_INTERVAL_SECONDS"
@@ -157,6 +157,7 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
         xrun="$(echo "$rows" | jq -r ".[$i].id").$(echo "$rows" | jq -r ".[$i].attempt")"
         title=$(echo "$rows" | jq -r ".[$i].title")
         actor=$(echo "$rows" | jq -r ".[$i].actor")
+        requester=$(echo "$rows" | jq -r ".[$i].requester")
         current_workflow_id=$(echo "$rows" | jq -r ".[$i].workflow_id")
         sha=$(echo "$rows" | jq -r ".[$i].sha")
         origin_event=$(echo "$rows" | jq -r ".[$i].event")
@@ -193,13 +194,17 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
                 continue
             fi
             actor=$(printf '%s' "$origin" | jq -r '.triggering_actor.login // .actor.login // ""')
+            requester=$(printf '%s' "$origin" | jq -r '.actor.login // ""')
             sha=$(printf '%s' "$origin" | jq -r '.head_sha // ""')
             origin_event=$(printf '%s' "$origin" | jq -r '.event // ""')
         fi
 
         # Nobody triggers a scheduled run: GitHub attributes it to whoever last changed the cron
         # line, so a scheduled request is judged only by its commit, below.
-        if [[ "$origin_event" != schedule ]] && ! printf '%s\n' "$allowed" | grep -Fxqi "$actor"; then
+        # A re-run keeps the request of whoever started the run first, so both that actor and
+        # whoever re-ran it must be allowed.
+        if [[ "$origin_event" != schedule ]] &&
+           { ! printf '%s\n' "$allowed" | grep -Fxqi "$actor" || ! printf '%s\n' "$allowed" | grep -Fxqi "$requester"; }; then
             echo "xDiT run ${xrun}: actor not in allow-list, skipping"
             continue
         fi
@@ -283,22 +288,25 @@ while [[ "$(date +%s)" -lt "$deadline" ]]; do
             continue
         fi
 
-        # Every request, whoever triggered it, runs only a commit that an allow-listed actor
-        # merged into xDiT's default branch.
-        api_status=0
-        merger=$(commit_merger "$sha") || api_status=$?
-        [[ "$api_status" -ne "$AUTH_FAILURE_STATUS" ]] || fail_auth
-        if [[ "$api_status" -ne 0 ]]; then
-            echo "xDiT run ${xrun}: the pull request of commit ${sha} could not be looked up, skipping"
-            continue
-        fi
-        if [[ -z "$merger" ]]; then
-            echo "xDiT run ${xrun}: commit ${sha} is not the merge commit of a pull request on the default branch, skipping"
-            continue
-        fi
-        if ! printf '%s\n' "$allowed" | grep -Fxqi "$merger"; then
-            echo "xDiT run ${xrun}: commit ${sha} was merged by '${merger}', who is not in the allow-list, skipping"
-            continue
+        # Nobody chooses the commit of a scheduled run, so it runs only if an allow-listed actor
+        # merged it into xDiT's default branch. An explicit request may test unmerged code,
+        # such as a pull request from a fork: its allow-listed requester answers for that.
+        if [[ "$origin_event" == schedule ]]; then
+            api_status=0
+            merger=$(commit_merger "$sha") || api_status=$?
+            [[ "$api_status" -ne "$AUTH_FAILURE_STATUS" ]] || fail_auth
+            if [[ "$api_status" -ne 0 ]]; then
+                echo "xDiT run ${xrun}: the pull request of commit ${sha} could not be looked up, skipping"
+                continue
+            fi
+            if [[ -z "$merger" ]]; then
+                echo "xDiT run ${xrun}: commit ${sha} is not the merge commit of a pull request on the default branch, skipping"
+                continue
+            fi
+            if ! printf '%s\n' "$allowed" | grep -Fxqi "$merger"; then
+                echo "xDiT run ${xrun}: commit ${sha} was merged by '${merger}', who is not in the allow-list, skipping"
+                continue
+            fi
         fi
 
         # Architectures stay out of this check: the hardware workflow resolves
