@@ -286,6 +286,10 @@ jobs:
         id: pull
         run: docker pull "$IMAGE"
 
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       - name: Run single-GPU hardware tests
         uses: ./.github/actions/run-xdit-hw-tests
         with:
