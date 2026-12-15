@@ -9,15 +9,15 @@
 #     .
 #
 
-ARG BASE_IMAGE="amdsiloai/pytorch-xdit:v26.11.2"
+ARG BASE_IMAGE="amdsiloai/pytorch-xdit:v26.12"
 
 FROM ${BASE_IMAGE}
 
 ARG VLLM_REPO=https://github.com/vllm-project/vllm.git
-ARG VLLM_COMMIT="62d4bc3" # v0.34.0 release
+ARG VLLM_COMMIT="4cc0dd4cb" # v0.35.0 release
 
 ARG VLLM_OMNI_REPO=https://github.com/vllm-project/vllm-omni.git
-ARG VLLM_OMNI_COMMIT="d27046415" # upstream main (2026-11-26)
+ARG VLLM_OMNI_COMMIT="7031b9cec" # upstream main (2026-12-15)
 
 ARG FLASH_ATTENTION_REPO=https://github.com/Dao-AILab/flash-attention.git
 ARG FLASH_ATTENTION_COMMIT="0e60e394"
