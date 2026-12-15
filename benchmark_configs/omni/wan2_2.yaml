@@ -33,7 +33,6 @@
     server_env:
       VLLM_OMNI_PACKED_QKV: "1"
       VLLM_OMNI_WAN_VAE_ENCODE_SPLIT: "rank"
-      VLLM_OMNI_EXP_ROCM_WAN_VAE_FAST_PATH: "1"
       VLLM_OMNI_EXP_WAN_KEEP_CACHE: "1"
     prompt: Summer beach vacation style, a white cat wearing sunglasses sits on a surfboard. The fluffy-furred feline gazes directly at the camera with a relaxed expression. Blurred beach scenery forms the background featuring crystal-clear waters, distant green hills, and a blue sky dotted with white clouds. The cat assumes a naturally relaxed posture, as if savoring the sea breeze and warm sunlight. A close-up shot highlights the feline's intricate details and the refreshing atmosphere of the seaside.
     negative_prompt: bright colors, overexposed, static, blurred details, subtitles, style, artwork, painting, picture, still, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, malformed limbs, fused fingers, still picture, cluttered background, three legs, many people in the background, walking backwards
@@ -49,8 +48,8 @@
     use_torch_compile: true
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: bf16
     seed: 42
     warmup_calls: 1
@@ -103,8 +102,8 @@
     transformer_2_quantization_method: mxfp6
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: bf16
     seed: 42
     warmup_calls: 1
@@ -132,8 +131,8 @@
     transformer_2_quantization_method: fp8
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: fp8
     seed: 42
     warmup_calls: 1
@@ -164,20 +163,17 @@
     enable_cfg_batching: true
     server_env:
       VLLM_OMNI_WAN_VAE_ENCODE_SPLIT: rank
-      VLLM_OMNI_EXP_ROCM_WAN_VAE_FAST_PATH: "1"
       VLLM_OMNI_EXP_WAN_KEEP_CACHE: "1"
-      VLLM_OMNI_EXP_WAN_QKV_KERNEL: "1"
-      VLLM_OMNI_EXP_QX_OVERLAP: "1"
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: mxfp6
           quantized_exchange: true
       per_role:
         cross:
-          backend: AITER_QUANT_ATTN
-          aiter_quant:
+          backend: AITER_MHA_V4
+          aiter_mha_v4:
             format: bf16
     seed: 42
     warmup_calls: 1

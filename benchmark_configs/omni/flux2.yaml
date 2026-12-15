@@ -23,8 +23,8 @@
     num_iterations: 25
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: bf16
           kv_splits: auto
 
@@ -129,8 +129,8 @@
     num_iterations: 25
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: fp8
 
 - name: flux2.quantgemm_quantattn.gfx950
@@ -153,8 +153,8 @@
     num_iterations: 25
     diffusion_attention_config:
       default:
-        backend: AITER_QUANT_ATTN
-        aiter_quant:
+        backend: AITER_MHA_V4
+        aiter_mha_v4:
           format: mxfp6
 
 - name: flux2.quantgemm.hopper.h200

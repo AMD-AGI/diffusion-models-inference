@@ -94,8 +94,8 @@ def parse_args() -> argparse.Namespace:
         type=_parse_json_object,
         help=(
             "JSON object passed to vllm-omni --diffusion-attention-config. "
-            'Example: \'{"default":{"backend":"AITER_QUANT_ATTN",'
-            '"aiter_quant":{"format":"mxfp4"}}}\'.'
+            'Example: \'{"default":{"backend":"AITER_MHA_V4",'
+            '"aiter_mha_v4":{"format":"mxfp4"}}}\'.'
         ),
     )
     server.add_argument("--ulysses_degree", type=int, default=1)
