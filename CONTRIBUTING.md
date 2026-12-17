@@ -168,6 +168,13 @@ The CI pipeline (`.github/workflows/build-and-benchmark.yml`) automates image bu
 and benchmark runs on supported hardware. The release path from staging to the public
 `rocm/pytorch-xdit` image is managed internally.
 
+### Agentic CI workflows
+
+The daily benchmark report and the nightly ROCm and xDiT auto-repair workflows are
+GitHub Agentic Workflows that run on the self-hosted GPU runners. See
+[docs/agentic-workflows.md](docs/agentic-workflows.md) for how they work and how
+to change them.
+
 ## Common contribution patterns
 
 ### Adding a new model or workload
