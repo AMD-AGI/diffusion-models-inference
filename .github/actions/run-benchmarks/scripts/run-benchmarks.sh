@@ -217,18 +217,22 @@ PLAN=$(docker run "${DOCKER_ARGS[@]}" \
   bash -c "$RESOLVE_GFX_TAG$LIST_EXPERIMENTS")
 remove_container
 
-if [ "$USE_XDIT_CONFIGS" = true ] &&
-   ! printf '%s' "$PLAN" | jq -se 'length == 1 and (.[0] | type == "array" and length > 0)' >/dev/null; then
-  echo "::error::No experiments matched the xDiT config selection, or the experiment plan was invalid." >&2
+# The run.py of older images lists nothing at all, instead of an empty plan, when nothing matches.
+[ -n "${PLAN//[[:space:]]/}" ] || PLAN='[]'
+if ! TOTAL=$(printf '%s' "$PLAN" | jq -s 'if length == 1 and (.[0] | type == "array") then .[0] | length else error end' 2>/dev/null); then
+  echo "::error::The experiment plan is not a JSON list." >&2
   exit 1
 fi
 
 mkdir -p "$BENCHMARK_OUTPUT_DIR"
 printf '%s\n' "$PLAN" > "$BENCHMARK_OUTPUT_DIR/experiment_plan.json"
 
-TOTAL=$(printf '%s' "$PLAN" | jq 'length')
 if [ "$TOTAL" -eq 0 ]; then
-  echo "No experiments matched the given filters." >&2
+  if [ "$USE_XDIT_CONFIGS" = true ]; then
+    echo "::error::No experiments matched the xDiT config selection." >&2
+    exit 1
+  fi
+  echo "::warning::No experiments matched the given filters." >&2
   exit 0
 fi
 echo "Resolved $TOTAL experiment(s); running each as its own brr job." >&2
