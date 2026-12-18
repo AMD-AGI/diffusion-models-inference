@@ -8,6 +8,8 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/../../../scripts/container-name.sh"
 # shellcheck disable=SC1091
+source "${SCRIPT_DIR}/../../../scripts/container-output.sh"
+# shellcheck disable=SC1091
 source "${SCRIPT_DIR}/../../../scripts/with-brr.sh"
 
 case "${XDIT_TEST_SUITE:-}" in
@@ -51,6 +53,6 @@ docker run \
   -e XDIT_TEST_SUITE \
   -e "XDIT_TEST_OUTPUT_DIR=$container_output_dir" \
   "$DOCKER_IMAGE" "${BRR_CONTAINER_LAUNCH[@]}" bash "$SCRIPT_DIR/run-in-container.sh" || status=$?
-docker cp "$container:$container_output_dir/$XDIT_TEST_SUITE.xml" "$output_dir/$XDIT_TEST_SUITE.xml" ||
+docker_cp_regular "$container:$container_output_dir/$XDIT_TEST_SUITE.xml" "$output_dir/$XDIT_TEST_SUITE.xml" ||
   echo "::warning::No $XDIT_TEST_SUITE test report was produced." >&2
 exit "$status"

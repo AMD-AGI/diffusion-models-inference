@@ -49,6 +49,7 @@ jobs:
       - name: Validate request metadata
         id: request
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUEST_METADATA: ${{ inputs.request_metadata }}
           XDIT_RUN_ID: ${{ inputs.xdit_run_id }}
           RUN_BENCHMARKS: ${{ inputs.run_benchmarks }}
@@ -74,9 +75,25 @@ jobs:
             exit 1
           fi
           amd_ref=$(printf '%s' "$REQUEST_METADATA" | jq -r '.amd_ref')
+          # actions/checkout would also take refs/pull/<n>/head or a commit SHA, either of which
+          # can name code from a fork, so the ref must be a branch or tag of this repository.
           if [[ ! "$amd_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] ||
+             [[ "${amd_ref,,}" == refs/* || "$amd_ref" =~ ^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$ ]] ||
              ! git check-ref-format "refs/heads/${amd_ref}" >/dev/null 2>&1; then
             echo "::error::Invalid AMD ref: '${amd_ref}'"
+            exit 1
+          fi
+          amd_ref_found=false
+          for kind in heads tags; do
+            # matching-refs matches by prefix, so the exact name is picked out below.
+            refs=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/${kind}/${amd_ref}?per_page=100")
+            if jq -e --arg ref "refs/${kind}/${amd_ref}" 'any(.[]?; .ref == $ref)' <<< "$refs" >/dev/null; then
+              amd_ref_found=true
+              break
+            fi
+          done
+          if [[ "$amd_ref_found" != true ]]; then
+            echo "::error::AMD ref '${amd_ref}' is not a branch or tag of ${GITHUB_REPOSITORY}."
             exit 1
           fi
           printf '%s' "$REQUEST_METADATA" | jq -r '
@@ -269,6 +286,10 @@ jobs:
         id: pull
         run: docker pull "$IMAGE"
 
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       - name: Run single-GPU hardware tests
         uses: ./.github/actions/run-xdit-hw-tests
         with:
@@ -297,3 +318,30 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           containers: xdit-hw-tests
+
+  # xDiT downloads this small report when the run ends. Reporting is best effort and must not
+  # change the conclusion of the run.
+  report:
+    name: Report results
+    needs: [prepare, build, compat, hardware-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - name: Checkout workflow actions
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Report results
+        uses: ./.github/actions/xdit-hardware-report
+        with:
+          github_token: ${{ github.token }}
+          architectures: ${{ needs.prepare.outputs.architectures }}
+          run_benchmarks: ${{ inputs.run_benchmarks }}
+          run_tests: ${{ inputs.run_tests }}

@@ -65,6 +65,13 @@ CACHE_TO_FLAG=""
 EXPORT_REF=""
 LIVE_REF=""
 if [ "${EXPORT}" = "true" ]; then
+  # Other branch names slug to "main" too (Main, main_), and cache_scope is free-form, so
+  # only a build of main that runs from main may replace the mainline cache.
+  if [ "${SCOPE}" = main ] &&
+     { [ "${REF#refs/heads/}" != main ] || [ "${GITHUB_REF:-}" != refs/heads/main ]; }; then
+    echo "::error::Cache scope 'main' is reserved for builds of main run from main; this is a build of '${REF}' run from '${GITHUB_REF:-}'. Set another cache_scope."
+    exit 1
+  fi
   # Exports never write the scoped ref directly: a mode=max cache holds builder
   # stages that never reach an image, so it has to pass the secret scan before
   # the scan job promotes the candidate to the ref builds import from.
