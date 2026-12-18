@@ -318,3 +318,30 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           containers: xdit-hw-tests
+
+  # xDiT downloads this small report when the run ends. Reporting is best effort and must not
+  # change the conclusion of the run.
+  report:
+    name: Report results
+    needs: [prepare, build, compat, hardware-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - name: Checkout workflow actions
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Report results
+        uses: ./.github/actions/xdit-hardware-report
+        with:
+          github_token: ${{ github.token }}
+          architectures: ${{ needs.prepare.outputs.architectures }}
+          run_benchmarks: ${{ inputs.run_benchmarks }}
+          run_tests: ${{ inputs.run_tests }}
