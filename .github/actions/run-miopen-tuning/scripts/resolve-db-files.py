@@ -11,8 +11,14 @@ expects workspace-relative paths.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
+
+# Each path becomes a line of the GITHUB_OUTPUT record and then a pattern of upload-artifact.
+# A line break would start another record or pattern, such as "~" for the runner's home
+# directory, and a glob character would match other files.
+SAFE_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 
 
 def main(argv: list[str]) -> None:
@@ -41,9 +47,13 @@ def main(argv: list[str]) -> None:
     outside = [str(path) for path in paths if path.is_symlink() or not path.resolve().is_relative_to(root)]
     if outside:
         raise SystemExit(f"Validated DB files are symlinks or outside the workspace: {outside}")
+    relative = [str(path.resolve().relative_to(root)) for path in paths]
+    unsafe = [path for path in relative if not SAFE_PATH.fullmatch(path)]
+    if unsafe:
+        raise SystemExit(f"Validated DB files have names that cannot be uploaded as given: {unsafe}")
     print("paths<<EOF")
-    for path in paths:
-        print(path.resolve().relative_to(root))
+    for path in relative:
+        print(path)
     print("EOF")
 
 

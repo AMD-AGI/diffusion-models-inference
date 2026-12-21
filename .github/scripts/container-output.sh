@@ -13,7 +13,8 @@ drop_non_regular_files() {
   for path in "$@"; do
     [[ -e "$path" || -L "$path" ]] || continue
     while IFS= read -r -d '' entry; do
-      echo "::warning::Ignoring ${entry}: container output that is not a regular file." >&2
+      # %q keeps a line break in a name the container chose from starting a workflow command.
+      printf '::warning::Ignoring %q: container output that is not a regular file.\n' "$entry" >&2
       rm -f -- "$entry"
     done < <(find "$path" ! -type f ! -type d -print0)
   done
@@ -22,7 +23,9 @@ drop_non_regular_files() {
 # docker cp CONTAINER:PATH DESTINATION, keeping only regular files and directories.
 # docker cp copies a symlink as a symlink.
 docker_cp_regular() {
-  local source="${1:?container path is required}" destination="${2:?destination is required}"
-  docker cp "$source" "$destination" || return
+  local source="${1:?container path is required}" destination="${2:?destination is required}" status=0
+  docker cp "$source" "$destination" || status=$?
+  # A copy that fails partway has still written some entries, and later steps read them.
   drop_non_regular_files "$destination"
+  return "$status"
 }

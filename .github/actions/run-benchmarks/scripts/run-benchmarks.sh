@@ -167,49 +167,14 @@ LIST_EXPERIMENTS='
     python3 /app/.ci/run.py $FLAGS --list-experiments "${CONFIGS[@]}"
 '
 
-# Direct execution does not otherwise resolve a plan before running. Reject an
-# empty upstream selection instead of reporting a successful run with no tests.
-# shellcheck disable=SC2016
-REQUIRE_MATCH='
-    PLAN=$(python3 /app/.ci/run.py $FLAGS --list-experiments "${CONFIGS[@]}") || exit "$?"
-    printf "%s" "$PLAN" | python3 -c "
-import json, sys
-try:
-    plan = json.load(sys.stdin)
-except ValueError:
-    sys.exit(\"::error::No valid experiment plan returned for xDiT configs.\")
-if not isinstance(plan, list) or not plan:
-    sys.exit(\"::error::No experiments matched the xDiT config selection.\")
-" || exit "$?"
-'
-
-if ! brr_is_usable; then
-  PREFLIGHT=''
-  if [ "$USE_XDIT_CONFIGS" = true ]; then
-    PREFLIGHT=$REQUIRE_MATCH
-  fi
-  # No brr: one container owns the node for the whole sweep.
-  STATUS=0
-  docker run "${DOCKER_ARGS[@]}" \
-    -e BENCHMARK_FLAGS="$EFFECTIVE_BENCHMARK_FLAGS" \
-    "$DOCKER_IMAGE" \
-    bash -c "$RESOLVE_GFX_TAG$PREFLIGHT$RUN_BENCHMARKS" || STATUS=$?
-  if ! collect_output && [ "$STATUS" -eq 0 ]; then
-    echo "::error::Benchmark results could not be copied out of the container." >&2
-    STATUS=1
-  fi
-  exit "$STATUS"
-fi
-
-prepare_brr_container
-
 if ! command -v jq >/dev/null 2>&1; then
-  echo "jq is required to split the sweep into per-experiment brr jobs" >&2
+  echo "jq is required to read the experiment plan" >&2
   exit 1
 fi
 
-# Resolve the experiment plan first. This container reads the GPU topology and
-# the model cache but allocates no VRAM, so it deliberately runs outside brr.
+# Resolve the experiment plan first. It names every experiment of the sweep for the results,
+# including those that fail, and with brr each runs as its own job. This container reads the GPU
+# topology and the model cache but allocates no VRAM, so it deliberately runs outside brr.
 echo "Resolving experiments to run..." >&2
 PLAN=$(docker run "${DOCKER_ARGS[@]}" \
   -e BENCHMARK_FLAGS="$EFFECTIVE_BENCHMARK_FLAGS" \
@@ -235,6 +200,23 @@ if [ "$TOTAL" -eq 0 ]; then
   echo "::warning::No experiments matched the given filters." >&2
   exit 0
 fi
+
+if ! brr_is_usable; then
+  # No brr: one container owns the node for the whole sweep.
+  echo "Resolved $TOTAL experiment(s); running them in one container." >&2
+  STATUS=0
+  docker run "${DOCKER_ARGS[@]}" \
+    -e BENCHMARK_FLAGS="$EFFECTIVE_BENCHMARK_FLAGS" \
+    "$DOCKER_IMAGE" \
+    bash -c "$RESOLVE_GFX_TAG$RUN_BENCHMARKS" || STATUS=$?
+  if ! collect_output && [ "$STATUS" -eq 0 ]; then
+    echo "::error::Benchmark results could not be copied out of the container." >&2
+    STATUS=1
+  fi
+  exit "$STATUS"
+fi
+
+prepare_brr_container
 echo "Resolved $TOTAL experiment(s); running each as its own brr job." >&2
 
 # The plan already resolved the name selection and model-cache policy. Remove
