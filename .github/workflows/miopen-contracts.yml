@@ -96,7 +96,7 @@ jobs:
             --security-opt seccomp=unconfined \
             --device=/dev/kfd \
             --device=/dev/dri \
-            --mount type=bind,src="$RUNNER_WORK_ROOT",dst="$RUNNER_WORK_ROOT",readonly \
+            --mount type=bind,src="$GITHUB_WORKSPACE",dst="$GITHUB_WORKSPACE",readonly \
             "${BRR_DOCKER_ARGS[@]}" \
             -w "$GITHUB_WORKSPACE" \
             -e PYTHONPATH="$GITHUB_WORKSPACE/src" \
