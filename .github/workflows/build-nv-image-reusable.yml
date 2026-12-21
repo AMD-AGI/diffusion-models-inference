@@ -254,6 +254,10 @@ jobs:
           overlay_policy_path: ${{ inputs.framework == 'sgld' && '.github/secret-scan/trivy-secret-sgld-cuda.yaml' || '' }}
           policy_ref: ${{ github.ref_name }}
       
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       - name: Cleanup
         if: always()
         uses: ./.github/actions/cleanup-workspace

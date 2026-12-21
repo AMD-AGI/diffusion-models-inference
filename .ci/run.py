@@ -771,6 +771,9 @@ def main():
         experiments = _filter_experiments_by_tags(experiments, args.tags)
     if not experiments:
         logger.warning("No experiments matched the given filters.")
+        if args.list_experiments:
+            # The plan is read as JSON, so nothing to run is an empty plan, not no output.
+            print("[]")
         return
 
     # Resolve-only mode: report the plan and leave. Must come before anything

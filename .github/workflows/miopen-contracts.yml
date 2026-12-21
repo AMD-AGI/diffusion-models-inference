@@ -61,6 +61,10 @@ jobs:
       - name: Pull image
         run: docker pull "$DOCKER_IMAGE"
 
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       - name: Run MIOpen contracts
         env:
           BRR_GPU_REQUEST: '1'
@@ -71,39 +75,50 @@ jobs:
         run: |
           set -euo pipefail
           source .github/scripts/container-name.sh
+          source .github/scripts/container-output.sh
           source .github/scripts/with-brr.sh
           prepare_brr_container
-          # The contract run records image, MIOpen, and device identity in run/identity.json.
+          RUNNER_WORK_ROOT=${RUNNER_WORK_ROOT:-/home/runner/_work}
+          [[ "$GITHUB_WORKSPACE" == "$RUNNER_WORK_ROOT/"* ]] ||
+            { echo "::error::GITHUB_WORKSPACE is outside $RUNNER_WORK_ROOT" >&2; exit 1; }
+          # The work root is mounted read-only, so the container keeps its artifacts in a
+          # directory of its own and they are copied to the workspace when it exits.
+          container=$(container_name miopen-contracts)
+          container_artifacts=/var/tmp/miopen-contracts
+          rm -rf "$ARTIFACT_DIR"
           mkdir -p "$ARTIFACT_DIR"
           image_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$DOCKER_IMAGE" 2>/dev/null || true)
-          docker run --rm \
-            --name "$(container_name miopen-contracts)" \
+          docker rm -f "$container" >/dev/null 2>&1 || true
+          status=0
+          # The contract run records image, MIOpen, and device identity in run/identity.json.
+          docker run \
+            --name "$container" \
             --security-opt seccomp=unconfined \
             --device=/dev/kfd \
             --device=/dev/dri \
-            --group-add video \
-            --mount type=bind,src="$GITHUB_WORKSPACE",dst="$GITHUB_WORKSPACE" \
+            --mount type=bind,src="$GITHUB_WORKSPACE",dst="$GITHUB_WORKSPACE",readonly \
             "${BRR_DOCKER_ARGS[@]}" \
             -w "$GITHUB_WORKSPACE" \
             -e PYTHONPATH="$GITHUB_WORKSPACE/src" \
+            -e PYTHONDONTWRITEBYTECODE=1 \
             -e MIOPEN_CONTRACT_TESTS=1 \
-            -e MIOPEN_CONTRACT_ARTIFACTS="$ARTIFACT_DIR/run" \
+            -e MIOPEN_CONTRACT_ARTIFACTS="$container_artifacts/run" \
             -e MIOPEN_CONTRACT_LOG_PROFILE="$LOG_PROFILE" \
             -e MIOPEN_CONTRACT_IMAGE="$DOCKER_IMAGE" \
             -e MIOPEN_CONTRACT_IMAGE_DIGEST="$image_digest" \
-            -e HOST_UID="$(id -u)" \
-            -e HOST_GID="$(id -g)" \
-            -e GITHUB_WORKSPACE \
             "$DOCKER_IMAGE" \
             bash -c '
-              umask 000
+              mkdir -p "${MIOPEN_CONTRACT_ARTIFACTS%/*}" || exit 1
               "$@" python -m unittest -v miopen_tuning.tests.miopen.test_miopen_contracts \
                 > "$MIOPEN_CONTRACT_ARTIFACTS.unittest.log" 2>&1
               status=$?
               cat "$MIOPEN_CONTRACT_ARTIFACTS.unittest.log"
-              source "$GITHUB_WORKSPACE/scripts/fix-workspace-permissions.sh"
               exit "$status"
-            ' -- "${BRR_CONTAINER_LAUNCH[@]}"
+            ' -- "${BRR_CONTAINER_LAUNCH[@]}" || status=$?
+          docker_cp_regular "$container:$container_artifacts/." "$ARTIFACT_DIR/" ||
+            echo "::warning::No contract artifacts could be copied out of the container." >&2
+          docker rm -f "$container" >/dev/null 2>&1 || true
+          exit "$status"
 
       - name: Summarize contract run
         if: always()

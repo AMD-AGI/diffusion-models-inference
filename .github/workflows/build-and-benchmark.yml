@@ -488,6 +488,10 @@ jobs:
           path: versions/**
           overwrite: true
 
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       - name: Run MIOpen tuning
         if: ${{ inputs.run_miopen_tuning }}
         uses: ./.github/actions/run-miopen-tuning
@@ -668,6 +672,10 @@ jobs:
           scan_id: final
           policy_ref: ${{ github.ref_name }}
       
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       - name: Cleanup
         if: always()
         uses: ./.github/actions/cleanup-workspace

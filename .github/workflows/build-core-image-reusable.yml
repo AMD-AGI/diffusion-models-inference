@@ -329,6 +329,10 @@ jobs:
           policy_ref: ${{ github.ref_name }}
           local_blobs: ${{ env.SCAN_BLOBS_MODE != 'off' && env.SCAN_BLOBS_DIR || '' }}
 
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
       # Free the export as soon as the scan is done, whether or not the job succeeded.
       - name: Remove local scan blobs
         if: always()

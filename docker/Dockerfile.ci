@@ -342,8 +342,11 @@ RUN --mount=type=bind,from=build_pyav,source=/wheel,target=/pyav-wheel \
     python -c "import av; assert 'libx264' not in av.codecs_available and 'libopenh264' in av.codecs_available, av.codecs_available"
 # install xfuser
 WORKDIR /app
+# A clone holds only branches and tags. The head of a pull request, such as one from a
+# fork, is fetched by its SHA.
 RUN git clone https://github.com/xdit-project/xDiT.git && \
     cd xDiT && \
+    { git cat-file -e "${XDIT_COMMIT}^{commit}" 2>/dev/null || git fetch origin "${XDIT_COMMIT}"; } && \
     git reset --hard ${XDIT_COMMIT} && \
     { pip freeze | grep numpy; echo "av==${PYAV_VERSION}"; } > constraints.txt && \
     pip install -c constraints.txt -e .

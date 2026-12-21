@@ -16,6 +16,10 @@ IMAGE="${IMAGE:?IMAGE is required}"
 OUTPUT_DIR="${OUTPUT_DIR:?OUTPUT_DIR is required}"
 CONTAINER_NAME="${CONTAINER_NAME:?CONTAINER_NAME is required}"
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/../../../scripts/container-output.sh"
+
 mkdir -p "$OUTPUT_DIR"
 git rev-parse HEAD > "$OUTPUT_DIR/repository.txt"
 
@@ -38,7 +42,7 @@ copy_optional() {
   local source="$1" destination="$2" error_file="$extract_dir/docker-cp-error"
   # Docker does not provide a distinct exit code for a missing image path, and
   # its wording differs between engine versions; other errors still fail.
-  if docker cp "${CONTAINER_NAME}:${source}" "$destination" 2>"$error_file"; then
+  if docker_cp_regular "${CONTAINER_NAME}:${source}" "$destination" 2>"$error_file"; then
     cat "$error_file" >&2
   elif grep -qiE 'could not find the file|no such file or directory|not found' "$error_file" \
     && ! grep -qiE 'no such container|permission denied|cannot connect' "$error_file"; then
@@ -50,7 +54,7 @@ copy_optional() {
   fi
 }
 
-docker cp "${CONTAINER_NAME}:/var/lib/dpkg/status" "$extract_dir/dpkg-status"
+docker_cp_regular "${CONTAINER_NAME}:/var/lib/dpkg/status" "$extract_dir/dpkg-status"
 copy_optional "/etc/apt/sources.list.d/." "$extract_dir/apt-sources/"
 copy_optional "/opt/rocm/.info/." "$extract_dir/rocm-info/"
 copy_optional "/opt/rocm/core/.info/." "$extract_dir/rocm-core-info/"
@@ -73,17 +77,17 @@ wheels=""
 wheel_build_info=""
 constraints_path="$(image_env_value ROCM_WHEEL_CONSTRAINTS)"
 if [[ -n "${constraints_path}" ]]; then
-  docker cp "${CONTAINER_NAME}:${constraints_path}" "$extract_dir/rocm-wheel-constraints.txt"
+  docker_cp_regular "${CONTAINER_NAME}:${constraints_path}" "$extract_dir/rocm-wheel-constraints.txt"
   wheels="$(sort -f "$extract_dir/rocm-wheel-constraints.txt")"
 fi
 build_info_path="$(image_env_value ROCM_WHEEL_BUILD_INFO)"
 if [[ -n "${build_info_path}" ]]; then
-  docker cp "${CONTAINER_NAME}:${build_info_path}" "$extract_dir/rocm-wheel-build-info.txt"
+  docker_cp_regular "${CONTAINER_NAME}:${build_info_path}" "$extract_dir/rocm-wheel-build-info.txt"
   wheel_build_info="$(cat "$extract_dir/rocm-wheel-build-info.txt")"
 fi
 manifest_path="$(image_env_value ROCM_WHEEL_THEROCK_MANIFEST)"
 if [[ -n "${manifest_path}" ]]; then
-  docker cp "${CONTAINER_NAME}:${manifest_path}" "$OUTPUT_DIR/therock-manifest.json"
+  docker_cp_regular "${CONTAINER_NAME}:${manifest_path}" "$OUTPUT_DIR/therock-manifest.json"
 fi
 
 # TheRock debian versions encode the channel (stable X.Y.Z,
