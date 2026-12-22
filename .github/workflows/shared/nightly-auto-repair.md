@@ -33,9 +33,10 @@ safe-outputs:
     engine:
       id: copilot
       cwd: ${{ runner.temp }}/gh-aw/threat-detection
+  # agentic-ci marks every issue the agentic workflows open; housekeeping closes only those.
   create-issue:
     title-prefix: "[auto-repair diagnosis] "
-    labels: [auto-repair]
+    labels: [auto-repair, agentic-ci]
     max: 1
   # From the second attempt on, the agent reports on the repair's issue instead, and on
   # any attempt it adds a recurrence to an open repair or diagnosis issue for the same failure.
@@ -160,6 +161,7 @@ safe-outputs:
                 commit -q -m "Auto-repair: $title" -m "Attempt $ATTEMPT, proposed by $run_url" "$@"
             }
             gh label create auto-repair --description "Automatic nightly repair attempts" 2>/dev/null || true
+            gh label create agentic-ci --description "Opened by an agentic CI workflow" 2>/dev/null || true
             issue=
             if [ "$ATTEMPT" != 1 ]; then
               # Every repair issue ends with the branch link written below; the newest match is used.
@@ -180,7 +182,7 @@ safe-outputs:
             else
               printf '\n\n---\nBranch [`%s`](%s/tree/%s) ([changes](%s/compare/%s...%s)), proposed by [this run](%s).\n' \
                 "$branch" "$repo_url" "$branch" "$repo_url" "$base" "$branch" "$run_url" >>"$body"
-              url=$(gh issue create --title "[auto-repair] $title" --label auto-repair --body-file "$body")
+              url=$(gh issue create --title "[auto-repair] $title" --label auto-repair --label agentic-ci --body-file "$body")
               number=${url##*/}
               # Merging the commit into the default branch closes the issue, as merging a linked branch's pull request does.
               commit -m "Fixes #$number"
@@ -250,7 +252,7 @@ safe-outputs:
             GH_TOKEN: ${{ github.token }}
             NIGHTLY: ${{ github.aw.import-inputs.nightly }}
             ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
-            INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
+            INPUT_RUN_ID: ${{ github.event.inputs.run_id || github.event.workflow_run.id }}
           run: |
             set -euo pipefail
             fail() { echo "::error::$1"; exit 1; }
@@ -300,7 +302,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY: ${{ github.aw.import-inputs.nightly }}
           ANY_BRANCH: ${{ github.aw.import-inputs.any_branch }}
-          RUN_ID: ${{ inputs.run_id }}
+          # A dispatch names the run; a workflow_run event is the failed nightly run itself.
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
           ATTEMPT: ${{ inputs.attempt }}
           PREVIOUS_RUN: ${{ inputs.previous_run }}
         run: python3 .github/scripts/nightly-repair-context.py --select

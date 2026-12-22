@@ -1,17 +1,27 @@
 # Agentic CI workflows
 
-These [GitHub Agentic Workflows](https://github.github.com/gh-aw/) run an AI agent
-on the self-hosted GPU runners: a daily benchmark report with AI triage, and
-nightly auto-repair for the ROCm and xDiT nightlies. This page describes how they
-work and how to change them; see [CONTRIBUTING.md](../CONTRIBUTING.md) for the
-general contribution process.
+These [GitHub Agentic Workflows](https://github.github.com/gh-aw/) run an AI
+agent on CI results. Their names end in `(AWF)`:
+
+| Workflow | Runs | Does |
+| --- | --- | --- |
+| [Daily benchmark report (AWF)](#daily-benchmark-report) | Every morning | Reports the previous day's builds, benchmarks and nightlies, with AI triage |
+| [Nightly ROCm Auto-Repair (AWF)](#nightly-auto-repair), [Nightly xDiT Auto-Repair (AWF)](#nightly-auto-repair) | When a nightly fails | Repairs, re-runs or diagnoses the failure |
+| [CI Failure Triage (AWF)](#ci-failure-triage) | When another CI workflow fails on `main` | Re-runs a transient failure once, or opens or updates a diagnosis issue |
+| [Auto-Repair Housekeeping (AWF)](#auto-repair-housekeeping) | Every Monday | Closes issues whose failure is gone, and lists abandoned repair branches |
+
+Every workflow can also be started with `workflow_dispatch`. This page describes
+how they work and how to change them; see [CONTRIBUTING.md](../CONTRIBUTING.md)
+for the general contribution process. Every issue they open has the label
+`agentic-ci`, which housekeeping needs to close or comment on it.
 
 ## Daily benchmark report
 
-The [daily report](../.github/workflows/daily-benchmark-report.md) is manual-only
-while being tested. It reports today's completed Build and Benchmark and
-nightly runs, from midnight Europe/Helsinki to the start of data collection, in
-its Actions summary. Completion is determined from the last completed job. The
+The [daily report](../.github/workflows/daily-benchmark-report.md) runs every
+morning at about 05:00 UTC and reports the previous day's completed Build and
+Benchmark and nightly runs, from midnight to midnight Europe/Helsinki, in its
+Actions summary. Started with `workflow_dispatch`, it reports today's runs from
+midnight to the start of data collection instead. Completion is determined from the last completed job. The
 report starts with run counts (succeeded, failed, cancelled) per category;
 cancelled runs are counted but not analysed, and in-progress runs are excluded.
 
@@ -73,23 +83,39 @@ development run. The auto-repair tests use this to report on their build and
 benchmark jobs.
 
 The workflow requires organization-billed Copilot CLI access and GitHub Actions
-permissions to read run logs. Start it with `workflow_dispatch`. After changing
-the workflow's frontmatter, regenerate its lock file with
-`gh aw compile daily-benchmark-report`; commit both files. All agentic
-workflows run on the self-hosted `awf` runner with `runner.topology: arc-dind`.
-Compile them with gh-aw v1.2.1
-(`gh extension install github/gh-aw --pin v1.2.1 --force`), because the
-arc-dind Copilot staging step in v1.2.2 and later fails (github/gh-aw#76973).
-The workflows pin AWF 0.29.11 by its release's `checksums.txt` digest, which
-covers AWF's binaries, and its four infrastructure images by digest under
-`sandbox.agent.images`; update both together.
+permissions to read run logs. After changing the workflow's frontmatter,
+regenerate its lock file with `gh aw compile daily-benchmark-report`; commit both
+files.
+
+### Runners and compiling
+
+The report and the auto-repair workflows run their agent on a self-hosted runner
+in the infrastructure's AWF mode, with `runner.topology: arc-dind`: the label in
+the repository variable `AWF_RUNNER`, or `awf` when it is unset. CI triage and
+housekeeping need no GPUs and run on GitHub-hosted `ubuntu-latest`. The
+framework jobs (activation, threat detection, safe outputs) run on GitHub-hosted
+runners. gh-aw takes the agent's runner from the frontmatter's `runs-on`; it
+does not document expressions there, but passes them through, so `AWF_RUNNER`
+can only name a runner of the same kind, since the topology is fixed when the
+workflow is compiled.
+
+Compile all of them with gh-aw v1.2.1
+(`gh extension install github/gh-aw --pin v1.2.1 --force`) and commit the Markdown
+and lock files. The arc-dind Copilot staging step fails from v1.2.2
+(github/gh-aw#76973; v1.4.8 has the fix), and from v1.3 the setup of every job on a
+self-hosted runner takes a Docker "lease" that the runner's authorization policy
+must allow; see [Upgrading gh-aw](#upgrading-gh-aw). The workflows pin AWF 0.29.11
+by its release's `checksums.txt` digest, which covers AWF's binaries, and its
+four infrastructure images by digest under `sandbox.agent.images`; update both
+together. Dependabot skips the lock files: their action pins change only by
+compiling with another gh-aw release.
 
 ## Nightly auto-repair
 
 Two agentic workflows try to repair failed nightlies:
-[Nightly ROCm Auto-Repair](../.github/workflows/nightly-rocm-auto-repair.md) for
+[Nightly ROCm Auto-Repair (AWF)](../.github/workflows/nightly-rocm-auto-repair.md) for
 [Nightly ROCm](../.github/workflows/nightly-rocm.yml), and
-[Nightly xDiT Auto-Repair](../.github/workflows/nightly-xdit-auto-repair.md) for
+[Nightly xDiT Auto-Repair (AWF)](../.github/workflows/nightly-xdit-auto-repair.md) for
 Nightly xDiT, the [xDiT Hardware Compat](../.github/workflows/xdit-hardware-compat.yml)
 runs with the benchmark flags `--tag nightly`. Both import
 [a shared component](../.github/workflows/shared/nightly-auto-repair.md) with the
@@ -100,9 +126,15 @@ TheRock nightly wheels. xDiT builds usually fail on patches applied with
 and xDiT benchmarks usually fail on new upstream code, which the agent
 reproduces on the GPUs.
 
-Start a workflow with `workflow_dispatch` and the ID of a failed nightly run,
-or without one to take the newest completed nightly run among that workflow's
-latest 20 runs: on the default branch for ROCm, and on any branch for xDiT,
+Each starts by itself through `workflow_run` when a run of its nightly's
+workflow fails on `main`: Nightly ROCm Build and Benchmark, or xDiT Hardware
+Compat. Every failed compat run starts the xDiT one, and `select_run` skips
+those without `--tag nightly`. xDiT Poller dispatches the compat runs with the
+workflow token, so they run as `github-actions[bot]`, which the xDiT workflow
+lists under `on.bots`; gh-aw's activation otherwise admits only actors with
+write access. To start one by hand, use `workflow_dispatch` with the ID of a
+failed nightly run, or without one to take the newest completed nightly run
+among that workflow's latest 20 runs: on the default branch for ROCm, and on any branch for xDiT,
 whose compat runs are dispatched on the xDiT Poller's branch. The collector
 recognises an xDiT nightly by the `BENCHMARK_FLAGS` line in its
 "Prepare xDiT image tag" job log, as the daily report does.
@@ -111,8 +143,8 @@ Before the agent's job takes a GPU runner, the `select_run` job runs
 GitHub-hosted runner to choose and check the run. If there is nothing to
 repair, it says why in the run summary, and the agent's job and the jobs after
 it are skipped, so the run succeeds. That happens when the run succeeded, was
-cancelled or is still running, when there is no completed run, or when the
-run's repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists. To
+cancelled or is still running, when it is a compat run that is not a nightly,
+when there is no completed run, or when the run's repair branch `auto-repair/<rocm|xdit>-run-<run id>` already exists. To
 start over on a run, delete its branch. An invalid request, such as a run of
 another workflow or a bad `attempt` or `previous_run`, is explained in the
 summary too, but fails the run. The agent's job then collects the context of the
@@ -301,8 +333,8 @@ downloads go to `$RUNNER_TEMP/hf-download`, may hold 150 GiB and must leave
 downloads left by earlier runs on the runner are removed before the agent
 starts.
 
-The agent runs with AWF enabled on a self-hosted runner with the `awf` label,
-which is a runner in the infrastructure's AWF mode. Its network allowlist
+The agent runs with AWF enabled on a self-hosted runner in the infrastructure's
+AWF mode (see [Runners and compiling](#runners-and-compiling)). Its network allowlist
 includes GitHub and the default infrastructure domains, plus HTTPS access to
 `nightly.repo.amd.com` for ROCm and PyPI for xDiT. It can only create branches
 and issues in this repository, comment on its `auto-repair` issues, and re-run a
@@ -313,4 +345,94 @@ at 1000 AI credits, and each workflow at 3000 per day. Runs time out after
 or the shared component,
 regenerate the lock files with
 `gh aw compile nightly-rocm-auto-repair nightly-xdit-auto-repair` using gh-aw
-v1.2.1, and commit the Markdown and lock files.
+v1.2.1, and commit the Markdown and lock files. Repair and diagnosis issues carry
+the labels `auto-repair` and `agentic-ci`.
+
+## CI failure triage
+
+[CI Failure Triage (AWF)](../.github/workflows/ci-failure-triage.md) starts
+through `workflow_run` when a run of another CI workflow fails on `main`: Build
+core image, Build NV image, Build and Benchmark, Cleanup core build cache, MIOpen
+contracts, Benchmark xDiT ITT, Remote Benchmark, xDiT Poller and the other
+agentic workflows. The nightlies are left to auto-repair, and pull request
+checks to their authors. To add a workflow, add its name to the trigger and its
+file to `WATCHED` in [the collector](../.github/scripts/ci-failure-triage.py).
+Start it by hand with `workflow_dispatch` and the ID of a failed run of a watched
+workflow, on any branch.
+
+As in auto-repair, a `select_run` job checks the run first: a run that did not
+fail, or a nightly, ends the workflow successfully without the agent, and a run
+of another workflow fails it, each with the reason in the run summary. The
+collector then gives the agent the run's failed jobs and steps, the log tail and
+first error, failed benchmark experiments' logs, the workflow's 10 latest runs on
+the same branch and whether each started after the failed one, the last success
+and the commits since, and the open and recently closed `ci-triage` and
+`auto-repair` issues. The agent classifies the failure as transient, regression
+or unclear, and does one thing:
+
+- **Re-run**: a transient failure is re-run with GitHub's `rerun-failed-jobs`,
+  by the `rerun-failed-run` job after threat detection concludes `success`. The
+  job re-runs only the run the triage is about, on its first attempt and less
+  than 29 days old, and never an agentic workflow's run, which costs AI
+  credits and rarely fails transiently.
+- **Already tracked**: a failure that an open `ci-triage` issue tracks gets a
+  comment there.
+- **Diagnosis**: otherwise it opens a `[ci-triage]` issue, labelled `ci-triage`
+  and `agentic-ci`, with the evidence, history, likely cause and next step,
+  ending with the workflow file and run ID.
+
+The run summary states the outcome. Triage runs queue, so a second failure sees
+the issue the first one opened. The agent runs on GitHub-hosted
+`ubuntu-latest`, with up to 300 AI credits a run and 1500 a day.
+
+## Auto-repair housekeeping
+
+[Auto-Repair Housekeeping (AWF)](../.github/workflows/auto-repair-housekeeping.md)
+runs every Monday at about 06:00 UTC. [Its collector](../.github/scripts/auto-repair-housekeeping.py)
+gathers every open `auto-repair` and `ci-triage` issue with its latest comments,
+the repair branch of each repair issue and whether its changes are on `main`,
+the five latest runs of each nightly and of each triaged workflow, with the
+first error of failed runs, and every `auto-repair/` branch with its issue and
+age. The agent:
+
+- closes an issue when at least the two latest runs after its last recurrence no
+  longer show the failure, or its fix is on `main` and a later run passed,
+  naming those runs;
+- comments a status on an issue that still fails and was not updated for 14
+  days;
+- lists abandoned repair branches in the run summary: those of closed issues,
+  without an issue, whose changes are on `main`, or 30 days old without a passing
+  test. It deletes none.
+
+It can close or comment only on issues labelled `agentic-ci`. Its comments start
+with `**Housekeeping:**`. It runs on GitHub-hosted `ubuntu-latest`, with up to
+300 AI credits a run.
+
+## Upgrading gh-aw
+
+The workflows stay on gh-aw v1.2.1 until the self-hosted runners allow gh-aw's
+Docker lease. From v1.3, the setup step of every job on a self-hosted runner
+serializes AWF jobs that share a Docker daemon: it imports a small pause binary
+as an untagged image and runs it as the container `gh-aw-daemon-lease` with
+`--restart unless-stopped` until the job ends. The runner's authorization
+policy denied both requests, so every setup failed with `Docker lease
+operation failed (image import: exit status 1)`. The infrastructure repository
+allows exactly these two requests from its next release (see its
+`docs/authz-policy.md`, "gh-aw's daemon lease"); runners without it must stay on
+v1.2.1.
+
+After the runners have it:
+
+1. Compile with gh-aw v1.4.8, the first stable release with the arc-dind fix:
+   `gh extension install github/gh-aw --pin v1.4.8 --force`, then
+   `gh aw compile daily-benchmark-report nightly-rocm-auto-repair nightly-xdit-auto-repair ci-failure-triage auto-repair-housekeeping`.
+   It also moves `.github/aw/actions-lock.json` to the new `github/gh-aw-actions`
+   release and the lock files to newer pins, for example `actions/setup-node`
+   v7.2.0, the Copilot CLI 1.0.115 and the MCP gateway v0.5.17. AWF stays at the
+   pinned 0.29.11.
+2. Update the "Compiled with gh-aw" comments in the workflows and this page.
+3. Start the daily report by hand and check that the agent job's setup passes.
+
+Never merge Dependabot's bumps of `github/gh-aw-actions` or of actions in lock
+files: they change the pins without compiling, and the old lock files then fail
+with errors such as `Cannot find module .../setup_globals.cjs`.

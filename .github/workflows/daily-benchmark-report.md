@@ -1,9 +1,12 @@
 ---
+name: Daily benchmark report (AWF)
 on:
+  # Every morning, about 05:00 UTC, the whole previous day in Europe/Helsinki.
+  schedule: daily around 05:00
   workflow_dispatch:
     inputs:
       run_id:
-        description: Report on this workflow run only, waiting for it to complete; empty reports the current day
+        description: Report on this workflow run only, waiting for it to complete; empty reports the current day so far
         required: false
         type: string
 
@@ -19,12 +22,14 @@ engine:
   id: copilot
   model: claude-opus-5.5
 # A self-hosted runner in the infrastructure's AWF mode (rootless DinD).
-runs-on: [self-hosted, awf]
+# The repository variable AWF_RUNNER selects another runner label of the same kind.
+runs-on: ${{ vars.AWF_RUNNER || 'awf' }}
 runner:
   topology: arc-dind
-# Compiled with gh-aw v1.2.1: v1.2.2+ breaks arc-dind (github/gh-aw#76973). Keep the
-# AWF release the runner's authz policy was validated against; v1.2.1 defaults to 0.29.7
-# and has no reviewed pin for 0.29.11. The SHA256 of its checksums.txt is the v1.2.2 pin.
+# Compiled with gh-aw v1.2.1 until the runners allow the Docker lease of v1.3 and later
+# (docs/agentic-workflows.md#upgrading-gh-aw). Keep the AWF release the runner's authz
+# policy was validated against; v1.2.1 defaults to 0.29.7 and has no reviewed pin for
+# 0.29.11. The SHA256 of its checksums.txt is the v1.2.2 pin.
 sandbox:
   agent:
     id: awf
@@ -71,6 +76,8 @@ pre-agent-steps:
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
+      # A scheduled report covers the whole previous day; a dispatched one, today so far.
+      PREVIOUS_DAY: ${{ github.event_name == 'schedule' }}
     run: python3 .github/scripts/daily-benchmark-report.py
 
 post-steps:
@@ -81,7 +88,7 @@ post-steps:
       cat /tmp/gh-aw/agent/benchmark-triage.md >> "$GITHUB_STEP_SUMMARY"
 ---
 
-# Build and benchmark failure triage
+# Daily benchmark report
 
 Read `/tmp/gh-aw/agent/benchmark-failures.json` and
 `/tmp/gh-aw/agent/benchmark-regressions.json` and

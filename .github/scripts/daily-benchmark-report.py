@@ -155,11 +155,17 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def day_window(now):
+def day_window(now, previous=False):
+    """The Europe/Helsinki day to report and its UTC bounds: today so far, or the whole previous day."""
     zone = ZoneInfo("Europe/Helsinki")
     day = now.astimezone(zone).date()
+    if previous:
+        day -= timedelta(days=1)
+        end = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
+    else:
+        end = now.astimezone(timezone.utc)
     start = datetime.combine(day, time.min, zone)
-    return day, start.astimezone(timezone.utc), now.astimezone(timezone.utc)
+    return day, start.astimezone(timezone.utc), end
 
 
 def release_version(branch):
@@ -1028,7 +1034,7 @@ def main():
             f"[{md(run['display_title'])}]({run['html_url']}) on `{md(run['head_branch'])}` — {md(run['conclusion'])}.",
         ]
     else:
-        day, start, end = day_window(datetime.now(timezone.utc))
+        day, start, end = day_window(datetime.now(timezone.utc), os.environ.get("PREVIOUS_DAY") == "true")
         since = (start - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
         existing = workflow_files(repo)
         nightlies = [nightly for nightly in NIGHTLIES if nightly["workflow"] in existing]
