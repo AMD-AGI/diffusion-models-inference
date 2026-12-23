@@ -1,0 +1,127 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Builds and benchmarks a release candidate as a release build does: the full xDiT build,
+# MIOpen tuning, every benchmark on gfx942 and gfx950, and the final tuned image, tagged
+# vYY.M-rcN. Release Candidates (AWF) calls this through its release_candidate_test safe
+# output when dispatched with create_candidate; this then starts a Release Candidates run
+# that validates the build and comments the result on the candidate's issue.
+name: Release Candidate Test
+
+on:
+  workflow_call:
+    inputs:
+      git_branch:
+        description: 'Release candidate branch, release/vYY.M-rcN'
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_ORGANIZATION:
+        required: true
+      DOCKERHUB_OAT:
+        required: true
+      HF_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    name: Check candidate branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      image_tag: ${{ steps.check.outputs.image_tag }}
+    steps:
+      # The branch comes from an agent, so only a candidate this run pushed passes.
+      - name: Check the branch and wait for its push
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.git_branch }}
+          CREATE: ${{ github.event.inputs.create_candidate }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$CREATE" = true ] || fail "Only a Release Candidates run dispatched with create_candidate builds a candidate."
+          [[ "$BRANCH" =~ ^release/(v[0-9]+[.][0-9]+-rc[0-9]+)$ ]] || fail "Not a release candidate branch: $BRANCH"
+          image_tag=${BASH_REMATCH[1]}
+          # push_release_candidate runs in parallel with this workflow; github.run_id is the calling run.
+          for _ in $(seq 40); do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq 'first(.jobs[] | select(.name == "push_release_candidate") | "\(.status) \(.conclusion)")' 2>/dev/null || true)
+            case "$job" in
+              "completed success") break ;;
+              "completed "*) fail "push_release_candidate ended as ${job#completed }." ;;
+            esac
+            sleep 15
+          done
+          [ "$job" = "completed success" ] || fail "push_release_candidate did not finish within 10 minutes."
+          # Its commit names this run, so a branch pushed by anything else is not built.
+          message=$(gh api "repos/$GITHUB_REPOSITORY/commits/${BRANCH//\//%2F}" --jq .commit.message)
+          [[ "$message" == *"/actions/runs/$GITHUB_RUN_ID"* ]] || fail "$BRANCH's head was not pushed by this run."
+          echo "image_tag=$image_tag" >>"$GITHUB_OUTPUT"
+
+  test:
+    name: Build and benchmark candidate
+    needs: [prepare]
+    # build-and-benchmark's MIOpen DB branch job requests contents: write even when skipped, and
+    # its Trivy reviews the Copilot requests and pull request permissions.
+    permissions:
+      contents: write
+      actions: read
+      copilot-requests: write
+      pull-requests: read
+    uses: ./.github/workflows/build-and-benchmark.yml
+    with:
+      framework: xdit
+      git_branch: ${{ inputs.git_branch }}
+      image_tag: ${{ needs.prepare.outputs.image_tag }}
+      rebuild: true
+      run_miopen_tuning: true
+      run_benchmarks: true
+      build_final: true
+      create_miopen_db_branch: false
+      gpu_runners: gfx942,gfx950
+    secrets:
+      DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
+      DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+  # The validation run waits for this run to finish (its concurrency group queues runs),
+  # then reads the test's jobs, so it is started whether the test passed or failed.
+  conclude:
+    name: Start validation
+    needs: [prepare, test]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      issues: write
+    steps:
+      - name: Dispatch release-candidates for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.git_branch }}
+          REF: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if gh workflow run release-candidates.lock.yml --ref "$REF" -f validate_run="$RUN_ID" -f candidate_branch="$BRANCH"; then
+            echo "Started the validation of $BRANCH."
+            exit 0
+          fi
+          message="⚠️ The validation of \`$BRANCH\` could not be started. Start it with: \`gh workflow run release-candidates.lock.yml --ref $REF -f validate_run=$RUN_ID -f candidate_branch=$BRANCH\`"
+          echo "::warning::$message"
+          # push_release_candidate ends the candidate's issue with a record that names the branch.
+          issue=$(NEEDLE="\"branch\":\"$BRANCH\"" gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/issues?labels=release-candidate&state=all&per_page=100" \
+            --jq '.[] | select(.pull_request == null and ((.body // "") | contains(env.NEEDLE))) | .number')
+          issue=${issue%%$'\n'*}
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$message"
+          fi

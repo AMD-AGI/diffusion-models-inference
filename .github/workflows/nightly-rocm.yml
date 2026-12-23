@@ -93,6 +93,12 @@ jobs:
     name: Build and benchmark latest ROCm nightly
     needs: [resolve-rocm]
     if: ${{ needs.resolve-rocm.outputs.should_build == 'true' }}
+    # What Build and Benchmark's jobs request: its MIOpen DB branch job and its Trivy reviews.
+    permissions:
+      contents: write
+      actions: read
+      copilot-requests: write
+      pull-requests: read
     uses: ./.github/workflows/build-and-benchmark.yml
     with:
       git_branch: ${{ github.ref_name }}

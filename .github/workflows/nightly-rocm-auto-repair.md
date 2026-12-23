@@ -1,6 +1,11 @@
 ---
-name: Nightly ROCm Auto-Repair
+name: Nightly ROCm Auto-Repair (AWF)
 on:
+  workflow_run:
+    workflows: ["Nightly ROCm Build and Benchmark"]
+    types: [completed]
+    branches: [main]
+    conclusion: failure
   workflow_dispatch:
     inputs:
       run_id:
@@ -23,18 +28,20 @@ permissions:
   copilot-requests: write
 
 concurrency:
-  job-discriminator: ${{ inputs.run_id || github.run_id }}
+  job-discriminator: ${{ inputs.run_id || github.event.workflow_run.id || github.run_id }}
 
 engine:
   id: copilot
   model: claude-opus-5.5
 # A self-hosted runner in the infrastructure's AWF mode (rootless DinD, GPUs through brr).
-runs-on: [self-hosted, awf]
+# The repository variable AWF_RUNNER selects another runner label of the same kind.
+runs-on: ${{ vars.AWF_RUNNER || 'awf' }}
 runner:
   topology: arc-dind
-# Compiled with gh-aw v1.2.1: v1.2.2+ breaks arc-dind (github/gh-aw#76973). Keep the
-# AWF release the runner's authz policy was validated against; v1.2.1 defaults to 0.29.7
-# and has no reviewed pin for 0.29.11. The SHA256 of its checksums.txt is the v1.2.2 pin.
+# Compiled with gh-aw v1.2.1 until the runners allow the Docker lease of v1.3 and later
+# (docs/agentic-workflows.md#upgrading-gh-aw). Keep the AWF release the runner's authz
+# policy was validated against; v1.2.1 defaults to 0.29.7 and has no reviewed pin for
+# 0.29.11. The SHA256 of its checksums.txt is the v1.2.2 pin.
 sandbox:
   agent:
     id: awf

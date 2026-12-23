@@ -841,9 +841,6 @@ def command_scan(args: argparse.Namespace) -> int:
         )
 
     image_secrets = sum(result["counts"]["secrets"] for result in image_results)
-    reported = sum(
-        result["counts"]["vulnerabilities"] + result["counts"]["misconfigurations"] for result in image_results
-    )
     report_summary = {
         "trivy_version": version,
         "policy": args.policy_source or str(policy),
@@ -868,36 +865,14 @@ def command_scan(args: argparse.Namespace) -> int:
     }
     (report_dir / "summary.json").write_text(json.dumps(report_summary, indent=2) + "\n")
 
+    # Only what blocks promotion is listed here; the build's Trivy review summarizes the image scans.
     summary = [
         "### Trivy scan",
         "",
-        f"- Trivy: `{version}`",
-        f"- Policy: `{md_cell(args.policy_source or str(policy))}`",
-        f"- Secret-scanned blobs: {len(blobs)}",
-        "",
-        "| Target | Source |",
-        "|---|---|",
-        *[f"| {md_cell(t['name'])} | `{md_cell(t['source'])}` |" for t in targets],
+        f"Trivy `{version}`, policy `{md_cell(args.policy_source or str(policy))}`: {len(blobs)} blob(s) "
+        f"secret-scanned, {len(image_results)} image scan(s) completed. The build's Trivy review summarizes "
+        "the image scans' findings.",
     ]
-    image_targets = [target for target in targets if target["image_scan"]]
-    if image_targets:
-        summary += [
-            "",
-            "Image scans use `vuln,secret,misconfig`, OS and library packages, HIGH/CRITICAL severity, "
-            "and `--ignore-unfixed`. Secrets block; vulnerabilities and misconfigurations are report only.",
-            "",
-            "| Target | Platform | HIGH/CRITICAL vulnerabilities | HIGH/CRITICAL secrets | "
-            "HIGH/CRITICAL misconfigurations |",
-            "|---|---|---:|---:|---:|",
-        ]
-        summary += [
-            f"| {md_cell(result['target'])} | {md_cell(result['platform'])} | "
-            f"{result['counts']['vulnerabilities']} | {result['counts']['secrets']} | "
-            f"{result['counts']['misconfigurations']} |"
-            for result in image_results
-        ]
-        if not image_results:
-            summary.append("| No image scan completed | - | - | - | - |")
     if findings:
         summary += [
             "",
@@ -917,16 +892,9 @@ def command_scan(args: argparse.Namespace) -> int:
         summary += ["", f"**{len(errors)} scan error(s).** The gate fails closed.", ""]
         summary += [f"- {md_cell(error)}" for error in errors]
     if image_errors:
-        summary += ["", f"**{len(image_errors)} image scan error(s)**, not blocking:", ""]
-        summary += [f"- {md_cell(error)}" for error in image_errors]
+        summary += ["", f"{len(image_errors)} image scan error(s), not blocking; the Trivy review lists them."]
     if image_secrets:
         summary += ["", f"**{image_secrets} HIGH/CRITICAL secret(s) in image scans.** See the Trivy report artifact."]
-    if reported:
-        summary += [
-            "",
-            f"{reported} HIGH/CRITICAL vulnerabilities/misconfigurations reported, not blocking. "
-            "See the Trivy report artifact.",
-        ]
     if not findings and not errors and not image_secrets:
         summary += ["", "No blocking findings."]
     write_summary(summary)

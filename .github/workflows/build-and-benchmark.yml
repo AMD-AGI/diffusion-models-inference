@@ -413,6 +413,22 @@ jobs:
       DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
       DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
 
+  # Reviews the Trivy scan of the build above right after it, whether the scan passed or failed
+  # (docs/agentic-workflows.md#trivy-review). It runs alongside the jobs after the build, and its
+  # failure fails no other job.
+  trivy-review-image:
+    name: Review Trivy findings
+    needs: [build-image]
+    if: ${{ !cancelled() && needs.build-image.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
+    uses: ./.github/workflows/trivy-review.lock.yml
+    with:
+      scan: rocm-${{ inputs.framework }}
+
   generate-matrix:
     name: Generate architecture matrix
     needs: [validate, build-image]
@@ -682,6 +698,21 @@ jobs:
         with:
           images: '${{ steps.metadata.outputs.staging_image_with_tag }} ${{ steps.metadata.outputs.working_image }}'
           containers: 'core'
+
+  # Reviews the final image's Trivy scan right after it, whether the scan passed or failed
+  # (docs/agentic-workflows.md#trivy-review). Every caller grants the permissions below.
+  trivy-review-final:
+    name: Review Trivy findings
+    needs: [build-final]
+    if: ${{ !cancelled() && needs.build-final.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
+    uses: ./.github/workflows/trivy-review.lock.yml
+    with:
+      scan: final
 
   create-miopen-branch:
     name: Create MIOpen branch

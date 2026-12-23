@@ -39,6 +39,8 @@ RERUN_DAYS = 29
 # The name of nightly-repair-test.yml's build-and-benchmark job.
 TEST_JOB = "Build and benchmark repair"
 FAILED = ("failure", "timed_out", "action_required", "startup_failure")
+# xdit-hardware-compat.yml builds xDiT's changes only after their review passed or a person approved them.
+UPSTREAM_APPROVAL_JOB = "Approve xDiT changes"
 # The log tail of a failed image build is mostly fallout, so the context also carries the first error with surroundings.
 # `gh run view --log-failed` prefixes each line with the job and step; the job log API does not.
 LOG_PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d{2}-\d{2}T\S+Z ")
@@ -121,10 +123,11 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
         if not run_id.isdigit():
             raise RepairRefused(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
         run = report.api(f"repos/{repo}/actions/runs/{run_id}")
-        if report.nightly_for(run) is not nightly or not report.is_nightly_run(
-            repo, nightly, report.jobs_for(repo, run["id"])
-        ):
-            raise RepairRefused(f"Run {run_id} ({run['html_url']}) is not a {nightly['name']} run.")
+        if report.nightly_for(run) is not nightly:
+            raise RepairRefused(f"Run {run_id} ({run['html_url']}) is not a run of {nightly['workflow']}.")
+        # A workflow_run trigger sees every failed run of the workflow, and only some of them are nightlies.
+        if not report.is_nightly_run(repo, nightly, report.jobs_for(repo, run["id"])):
+            raise NothingToRepair(f"Run {run['html_url']} of {nightly['workflow']} is not a {nightly['name']} run.")
     else:
         if nightly["workflow"] not in report.workflow_files(repo):
             raise NothingToRepair(f"{nightly['workflow']} does not exist yet.")
@@ -150,6 +153,19 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
     if run["conclusion"] != "failure":
         raise NothingToRepair(
             f"{nightly['name']} run {run['html_url']} concluded {run['conclusion']}; only a failed run is repaired."
+        )
+    jobs = report.jobs_for(repo, run["id"])
+    failed = [job for job in jobs if job["conclusion"] in (*FAILED, "cancelled")]
+    if failed and all(report.is_trivy_review(job) for job in failed):
+        raise NothingToRepair(
+            f"Only the Trivy review failed in {nightly['name']} run {run['html_url']}; that is the review's "
+            "failure, not the nightly's, so nothing is repaired."
+        )
+    approval = next((job for job in jobs if job["name"] == UPSTREAM_APPROVAL_JOB), None)
+    if approval and approval["conclusion"] in (*FAILED, "cancelled"):
+        raise NothingToRepair(
+            f"{nightly['name']} run {run['html_url']} did not build: its review of xDiT's changes did not pass and "
+            "they were not approved. A person decides about those changes; nothing is repaired."
         )
     return run
 
@@ -183,7 +199,7 @@ def failed_test_jobs(repo, name, run_id):
     failed = [
         job
         for job in report.jobs_for(repo, run["id"])
-        if f" / {TEST_JOB} / " in job["name"] and job["conclusion"] in FAILED
+        if f" / {TEST_JOB} / " in job["name"] and job["conclusion"] in FAILED and not report.is_trivy_review(job)
     ]
     if not failed:
         raise RepairRefused(f"Run {run['html_url']} has no failed repair test.")
@@ -225,15 +241,15 @@ def repair_issue(repo, branch):
     return None
 
 
-def tracked_issues(repo, now=None):
-    """This repository's open auto-repair issues and those closed in the last ISSUE_LOOKBACK_DAYS, newest first.
+def tracked_issues(repo, now=None, label="auto-repair"):
+    """This repository's open issues with the label and those closed in the last ISSUE_LOOKBACK_DAYS, newest first.
 
     The agent checks them for the same failure before opening another issue; None if they could not be listed.
     """
     since = (now or datetime.now(timezone.utc)) - timedelta(days=ISSUE_LOOKBACK_DAYS)
     try:
         pages = report.api_pages(
-            f"repos/{repo}/issues?labels=auto-repair&state=all&sort=created&direction=desc&per_page=100"
+            f"repos/{repo}/issues?labels={quote(label)}&state=all&sort=created&direction=desc&per_page=100"
         )
     except subprocess.CalledProcessError:
         return None

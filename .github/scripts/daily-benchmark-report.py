@@ -114,6 +114,10 @@ FAILED = re.compile(r"\bExperiment (\S+?) (?:failed\b|asked for )")
 GPU_MODEL = re.compile(r"\bGPU model: (.*\S)")
 ARCH = re.compile(r"(?:^| / )(\S+) tuning and benchmarking$")
 RELEASE = re.compile(r"^release/v(\d+)\.(\d+)$")
+# The image builds call Trivy Review (AWF) as a job of this name, also from reusable workflows. A
+# failure of its jobs is the review's, not the build's.
+# GitHub appends a matrix job's values to its name, as in "Review Trivy findings (-amd64)".
+TRIVY_REVIEW = re.compile(r"(^| / )Review Trivy findings( \([^)]*\))?( / |$)")
 TITLE = re.compile(r"^Build and Benchmark (\S+)$")
 
 
@@ -155,11 +159,17 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def day_window(now):
+def day_window(now, previous=False):
+    """The Europe/Helsinki day to report and its UTC bounds: today so far, or the whole previous day."""
     zone = ZoneInfo("Europe/Helsinki")
     day = now.astimezone(zone).date()
+    if previous:
+        day -= timedelta(days=1)
+        end = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
+    else:
+        end = now.astimezone(timezone.utc)
     start = datetime.combine(day, time.min, zone)
-    return day, start.astimezone(timezone.utc), now.astimezone(timezone.utc)
+    return day, start.astimezone(timezone.utc), end
 
 
 def release_version(branch):
@@ -204,6 +214,10 @@ def recent_runs(repo, workflow, since):
 def successful_runs(repo, branch):
     endpoint = f"repos/{repo}/actions/workflows/{BUILD_WORKFLOW}/runs?per_page=50&status=success&branch={quote(branch, safe='')}"
     return api(endpoint)["workflow_runs"]
+
+
+def is_trivy_review(job):
+    return bool(TRIVY_REVIEW.search(job["name"]))
 
 
 def jobs_for(repo, run_id):
@@ -1028,7 +1042,7 @@ def main():
             f"[{md(run['display_title'])}]({run['html_url']}) on `{md(run['head_branch'])}` — {md(run['conclusion'])}.",
         ]
     else:
-        day, start, end = day_window(datetime.now(timezone.utc))
+        day, start, end = day_window(datetime.now(timezone.utc), os.environ.get("PREVIOUS_DAY") == "true")
         since = (start - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
         existing = workflow_files(repo)
         nightlies = [nightly for nightly in NIGHTLIES if nightly["workflow"] in existing]

@@ -2,3 +2,8 @@ self-hosted-runner:
   labels:
     - build-only
     - xdit-poller
+paths:
+  # Calling an agentic workflow grants the Copilot requests permission, newer than actionlint knows.
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'unknown permission scope "copilot-requests"'

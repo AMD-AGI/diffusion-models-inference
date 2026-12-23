@@ -66,9 +66,11 @@ database into the job's temporary directory.
 
 ## When the scan fails
 
-The job summary lists secret findings with their rule, path, layer and a
-masked match, and reports HIGH/CRITICAL counts for image vulnerabilities,
-secrets and misconfigurations. The results are also uploaded as a 30-day
+The job summary says whether anything blocks promotion and lists secret findings
+with their rule, path, layer and a masked match. The build's [Trivy
+review](../../docs/agentic-workflows.md#trivy-review), which runs right after the
+scan, summarizes and reviews the image scans' vulnerabilities, secrets and
+misconfigurations. The results are also uploaded as a 30-day
 workflow artifact, `trivy-reports-<scan id>-attempt-<attempt>`: `summary.json`
 holds the scanned targets, the secret findings and any scan errors. Each
 scanned image platform has a readable Trivy table report (`<id>.txt`) and the

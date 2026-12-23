@@ -7,3 +7,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # gh aw compile writes the agentic workflows' lock files and pins their actions; update them
+    # by compiling with a newer gh-aw (docs/agentic-workflows.md), not by editing the pins.
+    exclude-paths:
+      - ".github/workflows/*.lock.yml"
+    ignore:
+      # Managed by gh aw compile. Version-locked to the gh-aw compiler; do not bump.
+      - dependency-name: "github/gh-aw-actions/*"

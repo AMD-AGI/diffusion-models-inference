@@ -101,6 +101,25 @@ jobs:
       DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
       DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
 
+  # Reviews the Trivy scan of the build above right after it, whether the scan passed or failed
+  # (docs/agentic-workflows.md#trivy-review). It runs alongside the jobs after the build, and its
+  # failure fails no other job.
+  trivy-review:
+    name: Review Trivy findings
+    needs: [build-nv-image]
+    if: ${{ !cancelled() && needs.build-nv-image.result != 'skipped' }}
+    strategy:
+      matrix:
+        tag_suffix: [-amd64, -arm64]
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
+    uses: ./.github/workflows/trivy-review.lock.yml
+    with:
+      scan: cuda-${{ inputs.framework || 'xdit' }}${{ matrix.tag_suffix }}
+
   assemble-manifest:
     name: Assemble ${{ inputs.framework || 'xdit' }} CUDA manifest
     needs: [get-short-sha, build-nv-image]
