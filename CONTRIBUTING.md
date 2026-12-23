@@ -171,8 +171,8 @@ and benchmark runs on supported hardware. The release path from staging to the p
 ### Agentic CI workflows
 
 The daily benchmark report, the nightly ROCm and xDiT auto-repair workflows, CI
-failure triage and auto-repair housekeeping are GitHub Agentic Workflows; their
-names end in `(AWF)`. See
+failure triage, auto-repair housekeeping and release candidates are GitHub
+Agentic Workflows; their names end in `(AWF)`. See
 [docs/agentic-workflows.md](docs/agentic-workflows.md) for how they work and how
 to change them.
 

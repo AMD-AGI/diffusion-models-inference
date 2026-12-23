@@ -9,6 +9,7 @@ agent on CI results. Their names end in `(AWF)`:
 | [Nightly ROCm Auto-Repair (AWF)](#nightly-auto-repair), [Nightly xDiT Auto-Repair (AWF)](#nightly-auto-repair) | When a nightly fails | Repairs, re-runs or diagnoses the failure |
 | [CI Failure Triage (AWF)](#ci-failure-triage) | When another CI workflow fails on `main` | Re-runs a transient failure once, or opens or updates a diagnosis issue |
 | [Auto-Repair Housekeeping (AWF)](#auto-repair-housekeeping) | Every Monday | Closes issues whose failure is gone, and lists abandoned repair branches |
+| [Release Candidates (AWF)](#release-candidates) | Every Monday | Picks the three best benchmarked changes since the latest release for the next one |
 
 Every workflow can also be started with `workflow_dispatch`. This page describes
 how they work and how to change them; see [CONTRIBUTING.md](../CONTRIBUTING.md)
@@ -92,7 +93,8 @@ files.
 The report and the auto-repair workflows run their agent on a self-hosted runner
 in the infrastructure's AWF mode, with `runner.topology: arc-dind`: the label in
 the repository variable `AWF_RUNNER`, or `awf` when it is unset. CI triage and
-housekeeping need no GPUs and run on GitHub-hosted `ubuntu-latest`. The
+housekeeping and release candidates need no GPUs and run on GitHub-hosted
+`ubuntu-latest`. The
 framework jobs (activation, threat detection, safe outputs) run on GitHub-hosted
 runners. gh-aw takes the agent's runner from the frontmatter's `runs-on`; it
 does not document expressions there, but passes them through, so `AWF_RUNNER`
@@ -408,6 +410,40 @@ It can close or comment only on issues labelled `agentic-ci`. Its comments start
 with `**Housekeeping:**`. It runs on GitHub-hosted `ubuntu-latest`, with up to
 300 AI credits a run.
 
+## Release candidates
+
+[Release Candidates (AWF)](../.github/workflows/release-candidates.md) runs every
+Monday at about 05:00 UTC and picks the three changes that would most improve
+the next release. [Its collector](../.github/scripts/release-candidates.py)
+takes every completed run with benchmark results since the latest GitHub
+release was published, on any branch but a release branch: Build and
+Benchmark, Nightly ROCm, xDiT Hardware Compat, and the auto-repairs' repair
+tests. It compares each with the newest benchmarked Build and Benchmark run of
+that release's branch, per architecture and experiment, reading only the
+benchmark jobs' logs.
+
+Each run's pins are what `docker/Dockerfile.ci` pins at its commit
+(`ROCM_WHEEL_VERSION`, `THEROCK_COMMIT`, `XDIT_COMMIT`, `TORCH_VERSION`),
+overridden by the `docker_build_args` its image build logged. Runs that tested
+the same pins on the same branch are one candidate, with each experiment's
+median latency over them. Candidates are ranked by the geometric mean latency
+change over the experiments both measured; those that measured fewer than half
+as many experiments as the widest-measured candidate rank after the others,
+marked *narrow*, because a few experiments are weak evidence of a speedup
+across the board. The collector writes the 15 best to the run summary with
+per-architecture changes, coverage, failures and different GPU models. It reads
+eight runs at a time, since each GitHub API call takes about two seconds; a
+week of runs takes about a minute.
+
+The agent then picks the three best, with no threshold, preferring a speedup
+across all architectures, full coverage without failures, the release's GPU
+models and several agreeing runs. It names the exact change for each, such as a
+`ROCM_WHEEL_VERSION` bump or an `XDIT_COMMIT`, checks whether commits on the
+default branch rather than the pin may explain a nightly's speedup, and gives
+the check to run before the release. The recommendation is published under the
+ranking in the run summary; nothing else is written. It runs on GitHub-hosted
+`ubuntu-latest`, with up to 300 AI credits a run.
+
 ## Upgrading gh-aw
 
 The workflows stay on gh-aw v1.2.1 until the self-hosted runners allow gh-aw's
@@ -425,7 +461,7 @@ After the runners have it:
 
 1. Compile with gh-aw v1.4.8, the first stable release with the arc-dind fix:
    `gh extension install github/gh-aw --pin v1.4.8 --force`, then
-   `gh aw compile daily-benchmark-report nightly-rocm-auto-repair nightly-xdit-auto-repair ci-failure-triage auto-repair-housekeeping`.
+   `gh aw compile daily-benchmark-report nightly-rocm-auto-repair nightly-xdit-auto-repair ci-failure-triage auto-repair-housekeeping release-candidates`.
    It also moves `.github/aw/actions-lock.json` to the new `github/gh-aw-actions`
    release and the lock files to newer pins, for example `actions/setup-node`
    v7.2.0, the Copilot CLI 1.0.115 and the MCP gateway v0.5.17. AWF stays at the

@@ -18,6 +18,7 @@ on:
       - Daily benchmark report (AWF)
       - Nightly ROCm Auto-Repair (AWF)
       - Nightly xDiT Auto-Repair (AWF)
+      - Release Candidates (AWF)
     types: [completed]
     branches: [main]
     conclusion: failure
