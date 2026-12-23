@@ -196,8 +196,11 @@ jobs:
     permissions:
       actions: write
       issues: write
+    outputs:
+      test: ${{ steps.conclude.outputs.test }}
     steps:
       - name: Start the next attempt or conclude
+        id: conclude
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -219,6 +222,18 @@ jobs:
             echo "::error::Not an attempt number: $ATTEMPT"
             exit 1
           fi
+          # Build and Benchmark's Trivy reviews can fail while its build and benchmarks pass; only
+          # failures of the build and benchmarks count (docs/agentic-workflows.md#trivy-review).
+          if [ "$TEST" = failure ]; then
+            failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '[.jobs[]
+              | select((.name | contains(" / Build and benchmark repair / ")) and (.conclusion == "failure" or .conclusion == "timed_out"))
+              | select(.name | test("(^| / )Review Trivy findings( \\([^)]*\\))?( / |$)") | not)] | length' || echo unknown)
+            if [ "$failed" = 0 ]; then
+              echo "Only the test's Trivy review failed, so the test counts as passed."
+              TEST=success
+            fi
+          fi
+          echo "test=$TEST" >>"$GITHUB_OUTPUT"
           nightly=${BRANCH#auto-repair/}
           nightly=${nightly%-run-*}
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -271,7 +286,8 @@ jobs:
   upstream:
     name: Offer the fix to xDiT
     needs: [prepare, test, conclude]
-    if: ${{ !cancelled() && needs.test.result == 'success' && inputs.upstream_patch != '' && startsWith(inputs.git_branch, 'auto-repair/xdit-run-') }}
+    # The conclude job's test result ignores a failure of only the test's Trivy reviews.
+    if: ${{ !cancelled() && needs.conclude.outputs.test == 'success' && inputs.upstream_patch != '' && startsWith(inputs.git_branch, 'auto-repair/xdit-run-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: xdit-upstream

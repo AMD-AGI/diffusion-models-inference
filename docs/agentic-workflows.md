@@ -579,18 +579,22 @@ and 28,000 added lines in 31 s.
 
 The image builds scan every image with Trivy: a secret in a layer blocks the
 image's promotion, and the image scans report HIGH and CRITICAL vulnerabilities
-and misconfigurations that have a fix. [Trivy Review
-(AWF)](../.github/workflows/trivy-review.md) is a reusable workflow that the
-builds call right after their scan, whether it passed or failed, as the
-`Review Trivy findings` job: the core image build
-([build-core-image-reusable.yml](../.github/workflows/build-core-image-reusable.yml),
-scan `rocm-<framework>`), the NV image build
-([build-nv-image-reusable.yml](../.github/workflows/build-nv-image-reusable.yml),
-`cuda-<framework><suffix>`), and Build and Benchmark after its final image
-(`final`). Every workflow that runs these builds, such as Nightly ROCm, xDiT
-Hardware Compat, Nightly Repair Test and Release Candidate Test, therefore gets
-a review of each scan in its own run summary. To review an earlier run, start
-the workflow by hand with the run's ID and, optionally, the scan.
+and misconfigurations that have a fix. The scan's own job summary says only what
+blocks promotion. [Trivy Review (AWF)](../.github/workflows/trivy-review.md) is
+a reusable workflow that each build calls, as a `Review Trivy findings` job,
+right after the job that built and scanned the image, whether the scan passed or
+failed:
+
+- Build core image, after its build (scan `rocm-<framework>`);
+- Build NV image, after each platform's build (`cuda-<framework>-amd64` and
+  `-arm64`);
+- Build and Benchmark, after its core image build (`rocm-<framework>`) and after
+  its final image (`final`), so Nightly ROCm, Nightly Repair Test, Release
+  Candidate Test and xDiT Hardware Compat's benchmarks get them too;
+- xDiT Hardware Compat, after its core image build (`rocm-xdit`).
+
+Each review's summary is in the build's own run summary. To review an earlier
+run, start the workflow by hand with the run's ID and, optionally, the scan.
 
 Its `select_run` job reads [the collector](../.github/scripts/trivy-review.py)'s
 summary of the scan's latest attempt, written to the build's run summary:
@@ -604,30 +608,27 @@ Each gets a verdict, **fix** with the exact change, **wait** for an upstream, or
 **ignore**, in a table under the summary. Otherwise the summary is the whole
 review and no AI credits are spent.
 
-The review needs no deep reasoning, so it runs on Copilot Fusion's standard
-tier, which picks the models: `model: fusion` with `--fusion-tier standard`, on
+The review needs no deep reasoning, so it runs on `claude-haiku-5.5`, on
 GitHub-hosted `ubuntu-latest`, with up to 150 AI credits a run and 1,000 a day.
-Copilot Fusion needs Copilot CLI 1.0.105 or later, and gh-aw v1.2.1 installs
-1.0.103, so the workflow pins CLI 1.0.129 by its `SHA256SUMS.txt` digest
-(`engine.version` and `engine.checksums-sha256`); update both together. It has
-no safe outputs, so threat detection is off.
+Copilot Fusion cannot run here: AWF's API proxy is the Copilot CLI's custom
+provider, where the model is a literal name, and the CLI refuses Fusion's tier
+because the model is not `auto`. The review has no safe outputs, so threat
+detection is off.
 
-A review must not fail the build that calls it, but a job that calls a reusable
-workflow cannot continue on error, and gh-aw lets only the agent's job do so.
-The agent's job and `select_run` continue on error, and the collector's summary
-never fails. A failure in gh-aw's other jobs still fails the calling job, so the
-scripts that judge a build's failure ignore the review's jobs: auto-repair and
-CI triage leave a run alone when only its review failed, and a release
-candidate's validation does not count them. The calling build's later jobs wait
-for its review: in Build and Benchmark, tuning and benchmarks start only after
-the core image's review has finished, including the agent's when it runs.
+The review runs alongside the jobs after the build, and nothing depends on it.
+A failed review still fails its run: when the agent fails, gh-aw adds an
+incomplete report to its output, which fails the review's `safe_outputs` and
+conclusion jobs. So the scripts that judge a build's failure ignore the review's
+jobs: auto-repair and CI triage leave a run alone when only its review failed,
+a release candidate's validation does not count them, and Nightly Repair Test
+counts its test as passed when only the test's reviews failed. xDiT's own CI
+does count them, because it fails unless the xDiT Hardware Compat run it
+requested succeeded.
 
-Every workflow that runs these builds grants the review's permissions to the
-job that calls them, down the whole chain: `contents: read`, `actions: read`,
-`copilot-requests: write` and `pull-requests: read`. A called workflow cannot
-request more than its caller grants, and GitHub refuses to start a run that
-does. The image build jobs keep only `contents: read`, so the job that builds
-upstream code gets none of the review's permissions. The review's concurrency
+The workflows that run Build and Benchmark grant the review's permissions to the
+job that calls it: `contents: read`, `actions: read`, `copilot-requests: write`
+and `pull-requests: read`. A called workflow cannot request more than its caller
+grants, and GitHub refuses to start a run that does. The review's concurrency
 group is named after the run and scan: a called workflow takes its caller's
 `github.workflow`, so gh-aw's default group could be the caller's own, which
 GitHub cancels as a deadlock.

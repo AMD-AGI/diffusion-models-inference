@@ -36,13 +36,10 @@ concurrency:
 
 engine:
   id: copilot
-  # Copilot Fusion picks the models, and its standard tier is its lowest effort level: the review
-  # needs no deep reasoning. CLI 1.0.129 accepts the model name and the tier; gh-aw v1.2.1 would
-  # install 1.0.103, which predates Copilot Fusion. The digest is that of its SHA256SUMS.txt.
-  model: fusion
-  version: "1.0.129"
-  checksums-sha256: "9c6645bbda3dee56b9d0059a654de521f7a117ec08719c84f1f6652d4ed7a6c9"
-  args: ["--fusion-tier", "standard"]
+  # The review needs no deep reasoning, so it runs on a small model. Copilot Fusion cannot run here:
+  # AWF's API proxy is the CLI's custom provider, where the model is a literal name and Fusion's
+  # tier is refused ("Auto preference requires the selected model to be `auto`").
+  model: claude-haiku-5.5
 # The review reads reports and needs no GPUs, so it runs on a GitHub-hosted runner.
 runs-on: ubuntu-latest
 # Compiled with gh-aw v1.2.1, as the other agentic workflows. The AWF pins are theirs.

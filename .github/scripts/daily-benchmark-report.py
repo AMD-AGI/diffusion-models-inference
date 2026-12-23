@@ -116,7 +116,8 @@ ARCH = re.compile(r"(?:^| / )(\S+) tuning and benchmarking$")
 RELEASE = re.compile(r"^release/v(\d+)\.(\d+)$")
 # The image builds call Trivy Review (AWF) as a job of this name, also from reusable workflows. A
 # failure of its jobs is the review's, not the build's.
-TRIVY_REVIEW = re.compile(r"(^| / )Review Trivy findings( / |$)")
+# GitHub appends a matrix job's values to its name, as in "Review Trivy findings (-amd64)".
+TRIVY_REVIEW = re.compile(r"(^| / )Review Trivy findings( \([^)]*\))?( / |$)")
 TITLE = re.compile(r"^Build and Benchmark (\S+)$")
 
 

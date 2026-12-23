@@ -105,12 +105,6 @@ jobs:
   build-image:
     name: Build ${{ inputs.framework || 'xdit' }} ROCm image
     needs: [get-short-sha]
-    # The reusable workflow's Trivy review needs the Copilot requests and pull request permissions.
-    permissions:
-      contents: read
-      actions: read
-      copilot-requests: write
-      pull-requests: read
     uses: ./.github/workflows/build-core-image-reusable.yml
     with:
       git_ref: ${{ github.ref_name }}
@@ -126,6 +120,22 @@ jobs:
     secrets:
       DOCKERHUB_ORGANIZATION: ${{ secrets.DOCKERHUB_ORGANIZATION }}
       DOCKERHUB_OAT: ${{ secrets.DOCKERHUB_OAT }}
+
+  # Reviews the Trivy scan of the build above right after it, whether the scan passed or failed
+  # (docs/agentic-workflows.md#trivy-review). It runs alongside the jobs after the build, and its
+  # failure fails no other job.
+  trivy-review:
+    name: Review Trivy findings
+    needs: [build-image]
+    if: ${{ !cancelled() && needs.build-image.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
+    uses: ./.github/workflows/trivy-review.lock.yml
+    with:
+      scan: rocm-${{ inputs.framework || 'xdit' }}
 
   check-changes:
     name: Check for MIOpen changes
