@@ -212,9 +212,77 @@ jobs:
             echo '</pre>'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Before xDiT code runs here with secrets, the changes that xDiT's CI asked for are reviewed for
+  # obvious attack material (docs/agentic-workflows.md#xdit-upstream-review). Standalone runs,
+  # started from this repository, are not reviewed.
+  upstream_review:
+    name: Review xDiT changes
+    if: ${{ inputs.xdit_run_id != '' }}
+    # The union of what the review's jobs request.
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/xdit-upstream-review.lock.yml
+    with:
+      xdit_sha: ${{ inputs.xdit_sha }}
+
+  # The review passes only through its verdict job, so a block, a failure or a skipped agent
+  # all leave the build to a person's approval.
+  upstream_gate:
+    name: Check xDiT review
+    needs: [upstream_review]
+    if: ${{ !cancelled() && inputs.xdit_run_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      passed: ${{ steps.check.outputs.passed }}
+    steps:
+      - name: Check the review's verdict
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERDICT_JOB: Review xDiT changes / upstream_verdict
+        run: |
+          set -euo pipefail
+          verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq 'first(.jobs[] | select(.name == env.VERDICT_JOB) | .conclusion) // "missing"' || echo unknown)
+          if [ "$verdict" = success ]; then
+            echo "passed=true" >>"$GITHUB_OUTPUT"
+            echo "The xDiT review passed."
+          else
+            echo "passed=false" >>"$GITHUB_OUTPUT"
+            echo "::warning::The xDiT review did not pass (verdict job: $verdict), so the build waits for approval in the upstream-review environment."
+          fi
+
+  # GitHub creates a missing environment without reviewers, so the job fails then and nothing is built.
+  approve_upstream:
+    name: Approve xDiT changes
+    needs: [upstream_gate]
+    if: ${{ !cancelled() && inputs.xdit_run_id != '' && needs.upstream_gate.outputs.passed != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: upstream-review
+    steps:
+      - name: Check that the environment requires a reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: upstream-review
+        run: |
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" --jq '[.protection_rules[]?.type] | join(",")')
+          if [[ ",$rules," != *,required_reviewers,* ]]; then
+            echo "::error::The $ENVIRONMENT environment has no required reviewers, so the build was not approved."
+            exit 1
+          fi
+
   # Build once so the test job can still use the image if benchmarking fails.
   build:
-    needs: [prepare]
+    needs: [prepare, upstream_gate, approve_upstream]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+      (inputs.xdit_run_id == '' || needs.upstream_gate.outputs.passed == 'true' || needs.approve_upstream.result == 'success') }}
     uses: ./.github/workflows/build-core-image-reusable.yml
     with:
       git_ref: ${{ needs.prepare.outputs.amd_ref }}
@@ -231,7 +299,8 @@ jobs:
 
   compat:
     needs: [prepare, build]
-    if: ${{ inputs.run_benchmarks }}
+    # Explicit results: a skipped review or approval before the build must not skip this job.
+    if: ${{ !cancelled() && inputs.run_benchmarks && needs.prepare.result == 'success' && needs.build.result == 'success' }}
     permissions:
       contents: write
       actions: read
@@ -318,6 +387,27 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           containers: xdit-hw-tests
+
+  # GitHub starts no workflow_run for a run that GITHUB_TOKEN dispatched, as xDiT Poller dispatches
+  # these, so the Trivy review of this run's scans is requested here once they are done.
+  trivy_review:
+    name: Request Trivy review
+    needs: [build, compat]
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch trivy-review for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if ! gh workflow run trivy-review.lock.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f run_id="$RUN_ID"; then
+            echo "::warning::Could not request the Trivy review of run $RUN_ID."
+          fi
 
   # xDiT downloads this small report when the run ends. Reporting is best effort and must not
   # change the conclusion of the run.

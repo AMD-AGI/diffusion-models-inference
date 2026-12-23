@@ -40,6 +40,7 @@ WATCHED = {
     "nightly-rocm-auto-repair.lock.yml",
     "nightly-xdit-auto-repair.lock.yml",
     "release-candidates.lock.yml",
+    "trivy-review.lock.yml",
 }
 # The nightly auto-repair workflows handle these.
 REPAIRED = {nightly["workflow"] for nightly in report.NIGHTLIES}

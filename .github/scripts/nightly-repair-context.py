@@ -39,6 +39,8 @@ RERUN_DAYS = 29
 # The name of nightly-repair-test.yml's build-and-benchmark job.
 TEST_JOB = "Build and benchmark repair"
 FAILED = ("failure", "timed_out", "action_required", "startup_failure")
+# xdit-hardware-compat.yml builds xDiT's changes only after their review passed or a person approved them.
+UPSTREAM_APPROVAL_JOB = "Approve xDiT changes"
 # The log tail of a failed image build is mostly fallout, so the context also carries the first error with surroundings.
 # `gh run view --log-failed` prefixes each line with the job and step; the job log API does not.
 LOG_PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d{2}-\d{2}T\S+Z ")
@@ -151,6 +153,12 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
     if run["conclusion"] != "failure":
         raise NothingToRepair(
             f"{nightly['name']} run {run['html_url']} concluded {run['conclusion']}; only a failed run is repaired."
+        )
+    approval = next((job for job in report.jobs_for(repo, run["id"]) if job["name"] == UPSTREAM_APPROVAL_JOB), None)
+    if approval and approval["conclusion"] in (*FAILED, "cancelled"):
+        raise NothingToRepair(
+            f"{nightly['name']} run {run['html_url']} did not build: its review of xDiT's changes did not pass and "
+            "they were not approved. A person decides about those changes; nothing is repaired."
         )
     return run
 

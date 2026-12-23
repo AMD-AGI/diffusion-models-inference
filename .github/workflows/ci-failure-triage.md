@@ -19,6 +19,7 @@ on:
       - Nightly ROCm Auto-Repair (AWF)
       - Nightly xDiT Auto-Repair (AWF)
       - Release Candidates (AWF)
+      - Trivy Review (AWF)
     types: [completed]
     branches: [main]
     conclusion: failure

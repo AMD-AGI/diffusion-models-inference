@@ -10,6 +10,8 @@ agent on CI results. Their names end in `(AWF)`:
 | [CI Failure Triage (AWF)](#ci-failure-triage) | When another CI workflow fails on `main` | Re-runs a transient failure once, or opens or updates a diagnosis issue |
 | [Auto-Repair Housekeeping (AWF)](#auto-repair-housekeeping) | Every Monday | Closes issues whose failure is gone, and lists abandoned repair branches |
 | [Release Candidates (AWF)](#release-candidates) | Every Monday | Picks the three best benchmarked changes since the latest release for the next one; started by hand, can also make the best one a release candidate, build it and validate it |
+| [xDiT Upstream Review (AWF)](#xdit-upstream-review) | Before xDiT Hardware Compat builds a commit that xDiT's CI requested | Reviews the xDiT changes for obvious attack material; the build waits for it, or for a person's approval |
+| [Trivy Review (AWF)](#trivy-review) | When a build run completes | Summarizes the run's Trivy findings, and reviews its secrets and its critical and new vulnerabilities |
 
 Every workflow can also be started with `workflow_dispatch`. This page describes
 how they work and how to change them; see [CONTRIBUTING.md](../CONTRIBUTING.md)
@@ -92,9 +94,9 @@ files.
 
 The report and the auto-repair workflows run their agent on a self-hosted runner
 in the infrastructure's AWF mode, with `runner.topology: arc-dind`: the label in
-the repository variable `AWF_RUNNER`, or `awf` when it is unset. CI triage and
-housekeeping and release candidates need no GPUs and run on GitHub-hosted
-`ubuntu-latest`. The
+the repository variable `AWF_RUNNER`, or `awf` when it is unset. CI triage,
+housekeeping, release candidates, the xDiT upstream review and the Trivy review
+need no GPUs and run on GitHub-hosted `ubuntu-latest`. The
 framework jobs (activation, threat detection, safe outputs) run on GitHub-hosted
 runners. gh-aw takes the agent's runner from the frontmatter's `runs-on`; it
 does not document expressions there, but passes them through, so `AWF_RUNNER`
@@ -356,10 +358,12 @@ the labels `auto-repair` and `agentic-ci`.
 through `workflow_run` when a run of another CI workflow fails on `main`: Build
 core image, Build NV image, Build and Benchmark, Cleanup core build cache, MIOpen
 contracts, Benchmark xDiT ITT, Remote Benchmark, xDiT Poller and the other
-agentic workflows. The nightlies are left to auto-repair, and pull request
-checks to their authors. A Release Candidates run in which only the release
-candidate's build and benchmarks failed is not triaged either: the run that
-validates the candidate reports it on the candidate's issue. To add a workflow, add its name to the trigger and its
+agentic workflows, except the xDiT upstream review, whose block is intended. The
+nightlies are left to auto-repair, and pull request checks to their authors. A
+Release Candidates run in which only the release candidate's build and
+benchmarks failed is not triaged either: the run that validates the candidate
+reports it on the candidate's issue. To add a workflow, add its name to the
+trigger and its
 file to `WATCHED` in [the collector](../.github/scripts/ci-failure-triage.py).
 Start it by hand with `workflow_dispatch` and the ID of a failed run of a watched
 workflow, on any branch.
@@ -517,6 +521,86 @@ candidate route of the [create-release skill](../.github/skills/create-release/S
 which cuts `release/vYY.M` at the validated commit and tags `vYY.M.1`; this
 works before or after the pull request is merged.
 
+## xDiT upstream review
+
+[xDiT Hardware Compat](../.github/workflows/xdit-hardware-compat.yml) builds the
+xDiT commit that xDiT's CI requests, a pull request head approved with
+`/ci-rocm` or xDiT's default branch for the nightly, and runs it on this
+repository's GPU runners with its Docker Hub and Hugging Face credentials. A
+compromised xDiT commit could steal those or poison the images it pushes. So
+before the build, the run calls [xDiT Upstream Review
+(AWF)](../.github/workflows/xdit-upstream-review.md), which reviews the changes
+the commit brings for obvious attack material. Standalone runs, started from
+this repository without `xdit_run_id`, are not reviewed.
+
+[Its collector](../.github/scripts/xdit-upstream-review.py) reviews a pull
+request or branch head from its merge base with xDiT's default branch, and a
+commit on the default branch from the newest commit whose review passed, or
+that a person approved, in the latest 20 compat runs; failing that, from the
+`XDIT_COMMIT` that this repository's default branch pins, which the first
+review starts from. It fetches the diff, the commits and a checkout, and
+searches the added lines and commit messages for indicators:
+
+- **Hard indicators** are obvious attack material and block the build whatever
+  the agent decides: text addressed to an AI reviewer, credential files such as
+  `~/.docker/config.json`, `.git-credentials`, `.netrc` or `/proc/*/environ`,
+  and exfiltration endpoints such as `webhook.site`, ngrok or Discord webhooks.
+  Commit messages are searched only for text addressed to a reviewer.
+- **Soft indicators** are common in legitimate code and only point the agent at
+  code to read: reading secret environment variables, dynamic code and
+  decoding, network calls, subprocesses, unsafe deserialization, downloads piped
+  to a shell, and changed install, dependency, CI or build files, binary files
+  and new executables.
+
+The agent, on a GitHub-hosted runner without the build's secrets, reads those
+first and then the rest of the diff, treating everything from xDiT as untrusted
+and running nothing from it. It blocks only for obvious attack material, such
+as code that reads credentials and sends them somewhere, encoded code that is
+decoded and run, install-time side effects, typosquatted dependencies,
+backdoors or instructions aimed at reviewers; ordinary engineering passes. Its
+verdict goes to the `upstream_verdict` job, which passes only if the verdict is
+`pass`, threat detection concluded `success`, and its own check finds no hard
+indicator. The agent can block, but cannot pass changes with a hard indicator.
+Its review is published in the run summary under the collector's.
+
+xDiT Hardware Compat builds only when that job succeeded. Its `Check xDiT
+review` job reads the job's conclusion from the run, so a block, a failed
+review and a skipped agent all stop the build until a required reviewer of the
+`upstream-review` environment approves it in the `Approve xDiT changes` job.
+Create that environment with required reviewers: GitHub creates a missing
+environment without them, and the approval job then fails, so nothing is built.
+Nightly xDiT auto-repair ignores a run whose changes were not approved. A
+review uses up to 300 AI credits. Collecting a pull request's diff takes
+seconds; the first nightly review, from the pinned commit, collected 84 commits
+and 28,000 added lines in 31 s.
+
+## Trivy review
+
+The image builds scan every image with Trivy: a secret in a layer blocks the
+image's promotion, and the image scans report HIGH and CRITICAL vulnerabilities
+and misconfigurations that have a fix. [Trivy Review
+(AWF)](../.github/workflows/trivy-review.md) turns a run's reports into one
+summary. It starts when a run of Build and Benchmark, Build core image, Build NV
+image, Nightly ROCm, the auto-repairs or Release Candidates completes, whether
+it passed or failed, on `main`, release branches and the usual branch prefixes
+(`feature/`, `feat/`, `fix/`, `bug/`, `test/`, `docker/`, `auto-repair/`). GitHub
+starts no `workflow_run` for a run that `GITHUB_TOKEN` dispatched, so xDiT
+Hardware Compat requests the review itself once its scans are done. For a run
+on another branch, start it by hand with the run's ID.
+
+Its `select_run` job reads [the collector](../.github/scripts/trivy-review.py)'s
+summary of the latest attempt of each scan, written to the run summary:
+secrets first, then critical vulnerabilities, then those published in the last
+30 days, then a table of the rest by package, misconfigurations by check, and
+scan errors. When there is a secret, a critical vulnerability or a new one, the
+agent reviews just those: whether a secret is real and what to rotate, and for
+each package, which Dockerfile line or dependency brings it in, whether this
+repository can move to the fixed version, and whether it matters in a container.
+Each gets a verdict, **fix** with the exact change, **wait** for an upstream, or
+**ignore**, in a table under the summary. Otherwise the summary is the whole
+review and no AI credits are spent. It runs on GitHub-hosted `ubuntu-latest`,
+with up to 200 AI credits a run and 1,000 a day.
+
 ## Upgrading gh-aw
 
 The workflows stay on gh-aw v1.2.1 until the self-hosted runners allow gh-aw's
@@ -534,7 +618,7 @@ After the runners have it:
 
 1. Compile with gh-aw v1.4.8, the first stable release with the arc-dind fix:
    `gh extension install github/gh-aw --pin v1.4.8 --force`, then
-   `gh aw compile daily-benchmark-report nightly-rocm-auto-repair nightly-xdit-auto-repair ci-failure-triage auto-repair-housekeeping release-candidates`.
+   `gh aw compile daily-benchmark-report nightly-rocm-auto-repair nightly-xdit-auto-repair ci-failure-triage auto-repair-housekeeping release-candidates xdit-upstream-review trivy-review`.
    It also moves `.github/aw/actions-lock.json` to the new `github/gh-aw-actions`
    release and the lock files to newer pins, for example `actions/setup-node`
    v7.2.0, the Copilot CLI 1.0.115 and the MCP gateway v0.5.17. AWF stays at the
