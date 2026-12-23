@@ -9,7 +9,7 @@ agent on CI results. Their names end in `(AWF)`:
 | [Nightly ROCm Auto-Repair (AWF)](#nightly-auto-repair), [Nightly xDiT Auto-Repair (AWF)](#nightly-auto-repair) | When a nightly fails | Repairs, re-runs or diagnoses the failure |
 | [CI Failure Triage (AWF)](#ci-failure-triage) | When another CI workflow fails on `main` | Re-runs a transient failure once, or opens or updates a diagnosis issue |
 | [Auto-Repair Housekeeping (AWF)](#auto-repair-housekeeping) | Every Monday | Closes issues whose failure is gone, and lists abandoned repair branches |
-| [Release Candidates (AWF)](#release-candidates) | Every Monday | Picks the three best benchmarked changes since the latest release for the next one |
+| [Release Candidates (AWF)](#release-candidates) | Every Monday | Picks the three best benchmarked changes since the latest release for the next one; started by hand, can also make the best one a release candidate, build it and validate it |
 
 Every workflow can also be started with `workflow_dispatch`. This page describes
 how they work and how to change them; see [CONTRIBUTING.md](../CONTRIBUTING.md)
@@ -357,7 +357,9 @@ through `workflow_run` when a run of another CI workflow fails on `main`: Build
 core image, Build NV image, Build and Benchmark, Cleanup core build cache, MIOpen
 contracts, Benchmark xDiT ITT, Remote Benchmark, xDiT Poller and the other
 agentic workflows. The nightlies are left to auto-repair, and pull request
-checks to their authors. To add a workflow, add its name to the trigger and its
+checks to their authors. A Release Candidates run in which only the release
+candidate's build and benchmarks failed is not triaged either: the run that
+validates the candidate reports it on the candidate's issue. To add a workflow, add its name to the trigger and its
 file to `WATCHED` in [the collector](../.github/scripts/ci-failure-triage.py).
 Start it by hand with `workflow_dispatch` and the ID of a failed run of a watched
 workflow, on any branch.
@@ -426,23 +428,94 @@ Each run's pins are what `docker/Dockerfile.ci` pins at its commit
 (`ROCM_WHEEL_VERSION`, `THEROCK_COMMIT`, `XDIT_COMMIT`, `TORCH_VERSION`),
 overridden by the `docker_build_args` its image build logged. Runs that tested
 the same pins on the same branch are one candidate, with each experiment's
-median latency over them. Candidates are ranked by the geometric mean latency
-change over the experiments both measured; those that measured fewer than half
-as many experiments as the widest-measured candidate rank after the others,
-marked *narrow*, because a few experiments are weak evidence of a speedup
-across the board. The collector writes the 15 best to the run summary with
-per-architecture changes, coverage, failures and different GPU models. It reads
-eight runs at a time, since each GitHub API call takes about two seconds; a
-week of runs takes about a minute.
+median latency over them. A candidate's score is its geometric mean latency
+change over the experiments both measured plus the slowdown of its slowest
+experiment, so a slower model costs as much as the same speedup across the
+board: 3% faster overall with one experiment 3% slower scores 0 and ranks
+behind 2% faster with none slower. An experiment 3% or more slower than the
+release (`NO_GO_PERCENT`) makes a candidate a *no-go*. Candidates rank by
+score; those that measured fewer than half as many experiments as the
+widest-measured candidate rank after the others, marked *narrow*, because a few
+experiments are weak evidence of a speedup across the board, and no-go
+candidates rank last. The collector writes the 15 best to the run summary with
+their score, slowest experiment, per-architecture changes, coverage, failures
+and different GPU models, and records each run's runners and GPU models. It
+reads eight runs at a time, since each GitHub API call takes about two seconds;
+a week of runs takes about a minute.
 
-The agent then picks the three best, with no threshold, preferring a speedup
-across all architectures, full coverage without failures, the release's GPU
-models and several agreeing runs. It names the exact change for each, such as a
-`ROCM_WHEEL_VERSION` bump or an `XDIT_COMMIT`, checks whether commits on the
-default branch rather than the pin may explain a nightly's speedup, and gives
-the check to run before the release. The recommendation is published under the
-ranking in the run summary; nothing else is written. It runs on GitHub-hosted
-`ubuntu-latest`, with up to 300 AI credits a run.
+gfx950 jobs run on MI350X or MI355X runners. Runs with the same pins have
+differed by up to 15% on single gfx950 experiments, flux2 ones most, while
+every gfx942 experiment repeated within 1.5%, so a gfx950 difference is
+checked against the runs' hardware.
+
+The agent then picks the three best, with no threshold and never a no-go,
+preferring the best score on every architecture, full coverage without
+failures, the release's GPU models and several agreeing runs. It names the
+exact change for each, such as a `ROCM_WHEEL_VERSION` bump or an
+`XDIT_COMMIT`, checks whether commits on the default branch rather than the
+pin may explain a nightly's speedup, and gives the check to run before the
+release. The recommendation is published under the ranking in the run summary.
+It runs on GitHub-hosted `ubuntu-latest`, with up to 300 AI credits a run.
+
+### Making a release candidate
+
+Started by hand with `create_candidate` checked, the run also makes the best
+pick a release candidate, if one qualifies: a candidate of the default branch's
+own code, made by changing only `ROCM_WHEEL_VERSION`, `TORCH_VERSION` or
+`XDIT_COMMIT`, with a negative score and not a no-go. The agent chooses which
+of its pins to set, keeping the default branch's where they are newer, and
+none when the improvement is already on the default branch.
+
+Releases are named `vYY.M` after the year and month: the branch
+`release/vYY.M` is cut from the default branch, its first tag `vYY.M.1` is at
+the branch point, and later fixes on the branch are tagged `.2`, `.3`. The next
+release is the current month's, or the month after the newest release branch's
+when that is not earlier; in December, after `release/v26.12`, it is
+`v27.1`. Its candidates are `release/vYY.M-rcN`, numbered after the existing
+branches and candidate issues, and their images are tagged `vYY.M-rcN`.
+
+1. The agent calls `push_release_candidate`. Its job recomputes the next
+   candidate's name and refuses another, sets the pins on the default branch's
+   tip, refusing other pins, malformed values and an `XDIT_COMMIT` that is not
+   on xDiT's default branch, and commits them as one commit naming the run,
+   empty when no pin changes. It opens a `[release candidate] vYY.M-rcN: ...`
+   issue labelled `release-candidate` and `agentic-ci`, ending in a record of
+   the branch, the candidate, the pin changes and the commit, and pushes the
+   branch linked to the issue. Nothing is pushed unless threat detection
+   concludes `success`.
+2. The agent calls [Release Candidate
+   Test](../.github/workflows/release-candidate-test.yml), which runs in the
+   same run. It builds only a branch that this run pushed, then as a release
+   build does: Build and Benchmark with a full rebuild, MIOpen tuning, every
+   benchmark on `gfx942,gfx950` and the final tuned image, tagged `vYY.M-rcN`.
+   It takes as long as a release build, hours of GPU time per architecture, and
+   other Release Candidates runs on the same ref queue behind it. There is no
+   approval step: the dispatch is the approval.
+3. Whether the build passed or failed, Release Candidate Test then starts a
+   Release Candidates run with `validate_run` and `candidate_branch`, which
+   starts once the first run has finished. Its collector checks the build
+   against the release and against the prediction, the candidate's own runs,
+   over the experiments both measured.
+
+**Hard failures** withhold the pull request: a failed or cancelled job, a
+failed experiment, a release experiment that was not measured, and a branch
+that moved after it was tested. **Notices** do not: an experiment 3% or more
+slower than the release, no speedup overall, and a result more than 1
+percentage point (`TOLERANCE_PP`) slower than predicted. They appear as
+warnings in the run summary, and the agent checks whether the hardware explains
+each: a different runner or GPU model than the release's or the prediction
+runs' is a possible explanation by itself, which it names.
+
+The agent calls `conclude_release_candidate`. Its job checks the hard failures
+again itself, then comments the agent's validation on the candidate's issue.
+With no hard failure, the comment names the validated commit and image tag,
+and, when the candidate changes files, a link that opens its pull request to
+the default branch: Actions may not open pull requests here. The pull request
+is linked to the issue through the branch, so merging it closes the issue, and
+GitHub deletes the merged branch. To release the candidate, follow the release
+candidate route of the [create-release skill](../.github/skills/create-release/SKILL.md),
+which cuts `release/vYY.M` at the validated commit and tags `vYY.M.1`; this
+works before or after the pull request is merged.
 
 ## Upgrading gh-aw
 

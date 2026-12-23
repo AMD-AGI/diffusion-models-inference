@@ -22,7 +22,9 @@ Complete the shared [repository skill preflight](../preflight/SKILL.md) before c
    1.1. Extract tag from user message (convention: `vYY.M.P`)
    1.2. [Verify local tag and remote release do not exist](./commands.md#verify-tag-and-release)
 3. **Collect release inputs in one prompt**
-   3.1. Target branch (default: repository default branch)
+   3.1. Target branch (default: repository default branch); to release a validated release
+        candidate, use the `create-release` skill's release-candidate route instead, which
+        cuts `release/vYY.M` and creates the release, then `trigger-build-and-benchmark`
    3.2. Previous tag (default: latest version tag)
    3.3. Draft? (default: no)
    3.4. Release-note edits or exclusions

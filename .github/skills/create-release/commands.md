@@ -80,3 +80,53 @@ gh release edit TAG --repo "$REPO" --draft=false
 ```bash
 gh release view TAG --repo "$REPO" --json url --jq '.url'
 ```
+
+## List release candidates
+
+```bash
+gh issue list --repo "$REPO" --label release-candidate --state all --limit 10 \
+  --json number,state,title,url --jq '.[] | "#\(.number) \(.state) \(.title) \(.url)"'
+```
+
+## Candidate record and validation
+
+The record that `push_release_candidate` wrote at the end of the issue, then the newest
+validation comment by GitHub Actions:
+
+```bash
+gh issue view ISSUE --repo "$REPO" --json body \
+  --jq '.body | capture("<!-- release-candidate (?<record>\\{.*\\}) -->").record | fromjson'
+gh issue view ISSUE --repo "$REPO" --json comments \
+  --jq '[.comments[] | select(.author.login == "github-actions" and (.body | startswith("## Validation")))] | last | .body'
+```
+
+## Verify release branch
+
+Must report no match before creation:
+
+```bash
+git ls-remote --heads origin 'refs/heads/release/VERSION'
+```
+
+## Create release branch at commit
+
+```bash
+gh api "repos/$REPO/git/refs" -f ref='refs/heads/release/VERSION' -f sha='SHA'
+```
+
+## Record the release on the candidate
+
+Merging the candidate's pull request has already closed its issue; otherwise close it:
+
+```bash
+gh issue comment ISSUE --repo "$REPO" --body "Released as [TAG](RELEASE_URL) from \`release/VERSION\` at \`SHA\`."
+gh issue close ISSUE --repo "$REPO" --reason completed
+```
+
+## Make a release candidate
+
+```bash
+gh workflow run release-candidates.lock.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f create_candidate=true
+gh run list --repo "$REPO" --workflow release-candidates.lock.yml --event workflow_dispatch --limit 1 \
+  --json databaseId,url,status --jq '.[0]'
+```

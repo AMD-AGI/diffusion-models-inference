@@ -43,6 +43,10 @@ WATCHED = {
 }
 # The nightly auto-repair workflows handle these.
 REPAIRED = {nightly["workflow"] for nightly in report.NIGHTLIES}
+# A Release Candidates run that builds a candidate starts the run that validates it, which reports
+# a failed build on the candidate's issue. The prefix is release-candidates.py's CANDIDATE_TEST_JOB.
+RELEASE_CANDIDATES = "release-candidates.lock.yml"
+CANDIDATE_TEST_JOBS = "call-release-candidate-test / "
 SELF = "ci-failure-triage.lock.yml"
 LABEL = "ci-triage"
 HISTORY_RUNS = 10
@@ -78,6 +82,17 @@ def target_run(repo, run_id):
         raise context.NothingToRepair(
             f"Run {run['html_url']} concluded {run['conclusion']}; only a failed run is triaged."
         )
+    if name == RELEASE_CANDIDATES:
+        failed = [
+            job["name"]
+            for job in report.jobs_for(repo, run["id"])
+            if job["conclusion"] in ("failure", "timed_out", "cancelled")
+        ]
+        if failed and all(job.startswith(CANDIDATE_TEST_JOBS) for job in failed):
+            raise context.NothingToRepair(
+                f"Only the release candidate's build and benchmarks failed in run {run['html_url']}; "
+                "the run validating the candidate reports that on its issue."
+            )
     return run
 
 
