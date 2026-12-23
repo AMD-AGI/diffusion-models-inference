@@ -49,6 +49,9 @@
 
 name: "Release Candidates (AWF)"
 on:
+  # TESTING ONLY: hand-added, not in release-candidates.md; recompiling drops it.
+  push:
+    branches: [feature/awf-improvements]
   schedule:
     - cron: "15 5 * * 1"  # Friendly format: weekly on monday around 05:00 (scattered)
   workflow_dispatch:
