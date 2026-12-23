@@ -1473,6 +1473,7 @@ jobs:
       contents: write
       copilot-requests: write
       issues: write
+      pull-requests: read
     uses: ./.github/workflows/release-candidate-test.yml
     with:
       git_branch: ${{ fromJSON(needs.safe_outputs.outputs.call_workflow_payload).git_branch }}

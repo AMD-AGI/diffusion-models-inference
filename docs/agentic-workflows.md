@@ -11,7 +11,7 @@ agent on CI results. Their names end in `(AWF)`:
 | [Auto-Repair Housekeeping (AWF)](#auto-repair-housekeeping) | Every Monday | Closes issues whose failure is gone, and lists abandoned repair branches |
 | [Release Candidates (AWF)](#release-candidates) | Every Monday | Picks the three best benchmarked changes since the latest release for the next one; started by hand, can also make the best one a release candidate, build it and validate it |
 | [xDiT Upstream Review (AWF)](#xdit-upstream-review) | Before xDiT Hardware Compat builds a commit that xDiT's CI requested | Reviews the xDiT changes for obvious attack material; the build waits for it, or for a person's approval |
-| [Trivy Review (AWF)](#trivy-review) | When a build run completes | Summarizes the run's Trivy findings, and reviews its secrets and its critical and new vulnerabilities |
+| [Trivy Review (AWF)](#trivy-review) | Inside every image build, after its Trivy scan | Summarizes the scan's findings, and reviews its secrets and its critical and new vulnerabilities |
 
 Every workflow can also be started with `workflow_dispatch`. This page describes
 how they work and how to change them; see [CONTRIBUTING.md](../CONTRIBUTING.md)
@@ -362,7 +362,8 @@ agentic workflows, except the xDiT upstream review, whose block is intended. The
 nightlies are left to auto-repair, and pull request checks to their authors. A
 Release Candidates run in which only the release candidate's build and
 benchmarks failed is not triaged either: the run that validates the candidate
-reports it on the candidate's issue. To add a workflow, add its name to the
+reports it on the candidate's issue. Neither is a run in which only a [Trivy
+review](#trivy-review) failed. To add a workflow, add its name to the
 trigger and its
 file to `WATCHED` in [the collector](../.github/scripts/ci-failure-triage.py).
 Start it by hand with `workflow_dispatch` and the ID of a failed run of a watched
@@ -579,17 +580,20 @@ and 28,000 added lines in 31 s.
 The image builds scan every image with Trivy: a secret in a layer blocks the
 image's promotion, and the image scans report HIGH and CRITICAL vulnerabilities
 and misconfigurations that have a fix. [Trivy Review
-(AWF)](../.github/workflows/trivy-review.md) turns a run's reports into one
-summary. It starts when a run of Build and Benchmark, Build core image, Build NV
-image, Nightly ROCm, the auto-repairs or Release Candidates completes, whether
-it passed or failed, on `main`, release branches and the usual branch prefixes
-(`feature/`, `feat/`, `fix/`, `bug/`, `test/`, `docker/`, `auto-repair/`). GitHub
-starts no `workflow_run` for a run that `GITHUB_TOKEN` dispatched, so xDiT
-Hardware Compat requests the review itself once its scans are done. For a run
-on another branch, start it by hand with the run's ID.
+(AWF)](../.github/workflows/trivy-review.md) is a reusable workflow that the
+builds call right after their scan, whether it passed or failed, as the
+`Review Trivy findings` job: the core image build
+([build-core-image-reusable.yml](../.github/workflows/build-core-image-reusable.yml),
+scan `rocm-<framework>`), the NV image build
+([build-nv-image-reusable.yml](../.github/workflows/build-nv-image-reusable.yml),
+`cuda-<framework><suffix>`), and Build and Benchmark after its final image
+(`final`). Every workflow that runs these builds, such as Nightly ROCm, xDiT
+Hardware Compat, Nightly Repair Test and Release Candidate Test, therefore gets
+a review of each scan in its own run summary. To review an earlier run, start
+the workflow by hand with the run's ID and, optionally, the scan.
 
 Its `select_run` job reads [the collector](../.github/scripts/trivy-review.py)'s
-summary of the latest attempt of each scan, written to the run summary:
+summary of the scan's latest attempt, written to the build's run summary:
 secrets first, then critical vulnerabilities, then those published in the last
 30 days, then a table of the rest by package, misconfigurations by check, and
 scan errors. When there is a secret, a critical vulnerability or a new one, the
@@ -598,8 +602,35 @@ each package, which Dockerfile line or dependency brings it in, whether this
 repository can move to the fixed version, and whether it matters in a container.
 Each gets a verdict, **fix** with the exact change, **wait** for an upstream, or
 **ignore**, in a table under the summary. Otherwise the summary is the whole
-review and no AI credits are spent. It runs on GitHub-hosted `ubuntu-latest`,
-with up to 200 AI credits a run and 1,000 a day.
+review and no AI credits are spent.
+
+The review needs no deep reasoning, so it runs on Copilot Fusion's standard
+tier, which picks the models: `model: fusion` with `--fusion-tier standard`, on
+GitHub-hosted `ubuntu-latest`, with up to 150 AI credits a run and 1,000 a day.
+Copilot Fusion needs Copilot CLI 1.0.105 or later, and gh-aw v1.2.1 installs
+1.0.103, so the workflow pins CLI 1.0.129 by its `SHA256SUMS.txt` digest
+(`engine.version` and `engine.checksums-sha256`); update both together. It has
+no safe outputs, so threat detection is off.
+
+A review must not fail the build that calls it, but a job that calls a reusable
+workflow cannot continue on error, and gh-aw lets only the agent's job do so.
+The agent's job and `select_run` continue on error, and the collector's summary
+never fails. A failure in gh-aw's other jobs still fails the calling job, so the
+scripts that judge a build's failure ignore the review's jobs: auto-repair and
+CI triage leave a run alone when only its review failed, and a release
+candidate's validation does not count them. The calling build's later jobs wait
+for its review: in Build and Benchmark, tuning and benchmarks start only after
+the core image's review has finished, including the agent's when it runs.
+
+Every workflow that runs these builds grants the review's permissions to the
+job that calls them, down the whole chain: `contents: read`, `actions: read`,
+`copilot-requests: write` and `pull-requests: read`. A called workflow cannot
+request more than its caller grants, and GitHub refuses to start a run that
+does. The image build jobs keep only `contents: read`, so the job that builds
+upstream code gets none of the review's permissions. The review's concurrency
+group is named after the run and scan: a called workflow takes its caller's
+`github.workflow`, so gh-aw's default group could be the caller's own, which
+GitHub cancels as a deadlock.
 
 ## Upgrading gh-aw
 

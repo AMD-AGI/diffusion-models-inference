@@ -114,6 +114,9 @@ FAILED = re.compile(r"\bExperiment (\S+?) (?:failed\b|asked for )")
 GPU_MODEL = re.compile(r"\bGPU model: (.*\S)")
 ARCH = re.compile(r"(?:^| / )(\S+) tuning and benchmarking$")
 RELEASE = re.compile(r"^release/v(\d+)\.(\d+)$")
+# The image builds call Trivy Review (AWF) as a job of this name, also from reusable workflows. A
+# failure of its jobs is the review's, not the build's.
+TRIVY_REVIEW = re.compile(r"(^| / )Review Trivy findings( / |$)")
 TITLE = re.compile(r"^Build and Benchmark (\S+)$")
 
 
@@ -210,6 +213,10 @@ def recent_runs(repo, workflow, since):
 def successful_runs(repo, branch):
     endpoint = f"repos/{repo}/actions/workflows/{BUILD_WORKFLOW}/runs?per_page=50&status=success&branch={quote(branch, safe='')}"
     return api(endpoint)["workflow_runs"]
+
+
+def is_trivy_review(job):
+    return bool(TRIVY_REVIEW.search(job["name"]))
 
 
 def jobs_for(repo, run_id):

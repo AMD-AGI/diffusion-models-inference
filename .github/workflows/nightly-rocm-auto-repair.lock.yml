@@ -3061,6 +3061,7 @@ jobs:
       contents: write
       copilot-requests: write
       issues: write
+      pull-requests: read
     uses: ./.github/workflows/nightly-repair-test.yml
     with:
       docker_build_args: ${{ fromJSON(needs.safe_outputs.outputs.call_workflow_payload).docker_build_args }}

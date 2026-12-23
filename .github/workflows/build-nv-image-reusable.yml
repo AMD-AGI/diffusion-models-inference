@@ -63,6 +63,9 @@ on:
 jobs:
   build:
     name: Build image
+    # Callers grant the Trivy review's permissions too; this job, which builds upstream code, needs only these.
+    permissions:
+      contents: read
     runs-on: ${{ inputs.runner || 'build-only' }}
     timeout-minutes: 1440
     # Everything this job pushes lands on candidate tags in the private cache
@@ -264,3 +267,18 @@ jobs:
         with:
           images: ''
           containers: ''
+
+  # Reviews this build's Trivy scan right after it, whether the scan passed or failed
+  # (docs/agentic-workflows.md#trivy-review). Every caller grants the permissions below.
+  trivy-review:
+    name: Review Trivy findings
+    needs: [build]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
+    uses: ./.github/workflows/trivy-review.lock.yml
+    with:
+      scan: cuda-${{ inputs.framework }}${{ inputs.image_tag_suffix }}

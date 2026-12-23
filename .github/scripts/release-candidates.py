@@ -598,7 +598,7 @@ def validate(repo, run_id, branch, predict=True):
     unsuccessful = [
         f"{job['name'].removeprefix(CANDIDATE_TEST_JOB + ' / ')} ({job['conclusion'] or job['status']})"
         for job in jobs
-        if job["conclusion"] not in ("success", "skipped")
+        if job["conclusion"] not in ("success", "skipped") and not report.is_trivy_review(job)
     ]
     if unsuccessful:
         hard.append("Jobs that did not succeed: " + "; ".join(unsuccessful) + ".")

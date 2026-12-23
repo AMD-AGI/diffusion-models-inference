@@ -133,10 +133,13 @@ jobs:
   test:
     name: Build and benchmark repair
     needs: [prepare, approve]
-    # build-and-benchmark's MIOpen DB branch job requests contents: write even when skipped.
+    # build-and-benchmark's MIOpen DB branch job requests contents: write even when skipped, and
+    # its Trivy reviews the Copilot requests and pull request permissions.
     permissions:
       contents: write
       actions: read
+      copilot-requests: write
+      pull-requests: read
     uses: ./.github/workflows/build-and-benchmark.yml
     with:
       framework: xdit

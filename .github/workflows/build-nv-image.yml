@@ -86,6 +86,12 @@ jobs:
             tag_suffix: -amd64
           - platform: linux/arm64
             tag_suffix: -arm64
+    # The reusable workflow's Trivy review needs the Copilot requests and pull request permissions.
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
     uses: ./.github/workflows/build-nv-image-reusable.yml
     with:
       git_ref: ${{ github.head_ref || github.ref_name }}

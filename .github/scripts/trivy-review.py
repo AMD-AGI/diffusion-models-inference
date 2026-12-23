@@ -4,12 +4,13 @@
 """Summarize the Trivy reports of a build run, for the Trivy review.
 
 Every Trivy scan of the run uploads a trivy-reports-<scan>-attempt-<n> artifact; the latest attempt of
-each scan is read. The image scans report HIGH and CRITICAL findings that have a fix. Secrets, critical
+each scan, or of the one scan in SCAN, is read, also while the run is still going. The image scans report HIGH and CRITICAL findings that have a fix. Secrets, critical
 vulnerabilities and vulnerabilities published in the last NEW_DAYS days are listed first, for the agent
 to review; everything else is a table by package.
 
---select writes the summary to the run summary and says whether there is anything for the agent;
-without it, the findings for the agent are written as JSON.
+--select writes the summary to the run summary and says whether there is anything for the agent; it
+never fails, because the build that calls the review must not fail for it. Without it, the findings
+for the agent are written as JSON.
 """
 
 import argparse
@@ -19,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -44,24 +46,34 @@ def md(value):
     return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("`", "'")
 
 
-def latest_artifacts(repo, run_id):
-    """The newest attempt's report artifact of each scan, by scan."""
+def latest_artifacts(repo, run_id, only=""):
+    """The newest attempt's report artifact of each scan, or of the scan named only, by scan."""
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"))
     latest = {}
     for artifact in (artifact for page in pages for artifact in page["artifacts"]):
         match = ARTIFACT.fullmatch(artifact["name"])
-        if match and not artifact["expired"]:
+        if match and not artifact["expired"] and (not only or match[1] == only):
             scan, attempt = match[1], int(match[2])
             if scan not in latest or attempt > latest[scan][0]:
-                latest[scan] = (attempt, artifact["name"])
-    return {scan: name for scan, (_, name) in sorted(latest.items())}
+                latest[scan] = (attempt, artifact["name"], artifact["id"])
+    return {scan: (name, artifact_id) for scan, (_, name, artifact_id) in sorted(latest.items())}
 
 
-def download(repo, run_id, artifacts, directory):
-    # gh refuses to extract over existing files.
+def download(repo, artifacts, directory):
+    """Each artifact into directory/<name>, through the artifacts API, which also serves a running run's."""
     shutil.rmtree(directory, ignore_errors=True)
-    for name in artifacts.values():
-        gh("run", "download", str(run_id), "--repo", repo, "--name", name, "--dir", str(directory / name))
+    for name, artifact_id in artifacts.values():
+        archive = directory / f"{name}.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with open(archive, "wb") as file:
+            subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"], check=True, stdout=file)
+        target = (directory / name).resolve()
+        with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.namelist():
+                if not (target / member).resolve().is_relative_to(target):
+                    raise ValueError(f"{name} has a member outside the artifact: {member}")
+            bundle.extractall(target)
+        archive.unlink()
 
 
 def package_kind(result):
@@ -91,7 +103,7 @@ def collect(directory, artifacts, created_at):
     """The secrets, vulnerabilities, misconfigurations and errors of every scan."""
     secrets, vulnerabilities, misconfigurations, errors, scans = [], {}, {}, [], []
     new_since = created_at - timedelta(days=NEW_DAYS)
-    for scan, name in artifacts.items():
+    for scan, (name, _) in artifacts.items():
         root = directory / name
         try:
             summary = json.loads((root / "summary.json").read_text())
@@ -219,8 +231,9 @@ def summary(run, findings):
     critical = [each for each in findings["vulnerabilities"] if each["severity"] == "CRITICAL"]
     new = [each for each in findings["vulnerabilities"] if each["new"] and each["severity"] != "CRITICAL"]
     rest = [each for each in findings["vulnerabilities"] if each["severity"] != "CRITICAL" and not each["new"]]
+    scans = ", ".join(f"`{md(scan['scan'])}`" for scan in findings["scans"])
     lines = [
-        f"# Trivy review: {md(run['name'])} [#{run['run_number']}]({run['html_url']})",
+        f"# Trivy review of {scans} in {md(run['name'])} [#{run['run_number']}]({run['html_url']})",
         f"`{md(run['head_branch'])}` at `{run['head_sha'][:12]}`; scans "
         + ", ".join(f"`{md(scan['scan'])}` ({md(', '.join(scan['targets']))})" for scan in findings["scans"])
         + ". Image scans report HIGH and CRITICAL findings that have a fix; 🆕 marks a vulnerability published in the "
@@ -301,35 +314,28 @@ def append(variable, text):
         sys.stdout.write(text)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--select", action="store_true", help="write the summary and whether the agent has work")
-    args = parser.parse_args()
-    repo = os.environ["GITHUB_REPOSITORY"]
-    run_id = os.environ.get("RUN_ID", "").strip()
+def review_run(repo, run_id, scan, work, select):
     if not run_id.isdigit():
-        print(f"::error::RUN_ID must be a workflow run ID, got {run_id!r}.", file=sys.stderr)
-        sys.exit(1)
+        raise ValueError(f"RUN_ID must be a workflow run ID, got {run_id!r}.")
     run = api(f"repos/{repo}/actions/runs/{run_id}")
     # A run's name can be its run-name; the summary names the workflow.
     run["name"] = api(run["workflow_url"].removeprefix("https://api.github.com/"))["name"]
-    work = Path(os.environ.get("TRIVY_REVIEW_DIR", "/tmp/gh-aw/agent"))
-    artifacts = latest_artifacts(repo, run_id)
+    artifacts = latest_artifacts(repo, run_id, scan)
     if not artifacts:
-        if args.select:
+        if select:
+            what = f"`{md(scan)}` reports" if scan else "Trivy reports"
             append(
                 "GITHUB_STEP_SUMMARY",
-                f"No Trivy reports in [{md(run['name'])} #{run['run_number']}]({run['html_url']}); nothing to review.\n",
+                f"No {what} in [{md(run['name'])} #{run['run_number']}]({run['html_url']}); nothing to review.\n",
             )
             append("GITHUB_OUTPUT", f"review=false\nrun_id={run_id}\n")
         return
-    download(repo, run_id, artifacts, work / "trivy-reports")
+    download(repo, artifacts, work / "trivy-reports")
     findings = collect(work / "trivy-reports", artifacts, timestamp(run["created_at"]))
     review = to_review(findings)
-    if args.select:
+    if select:
         append("GITHUB_STEP_SUMMARY", summary(run, findings))
-        has_work = any(review.values())
-        append("GITHUB_OUTPUT", f"review={'true' if has_work else 'false'}\nrun_id={run_id}\n")
+        append("GITHUB_OUTPUT", f"review={'true' if any(review.values()) else 'false'}\nrun_id={run_id}\n")
         return
     context = {
         "run": {
@@ -344,8 +350,29 @@ def main():
     }
     (work / "trivy-review.json").write_text(json.dumps(context, indent=2))
     print(
-        f"{len(review['secrets'])} secret(s), {len(review['critical'])} critical and {len(review['new'])} new vulnerabilities to review."
+        f"{len(review['secrets'])} secret(s), {len(review['critical'])} critical and {len(review['new'])} new "
+        "vulnerabilities to review."
     )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--select", action="store_true", help="write the summary and whether the agent has work")
+    args = parser.parse_args()
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run_id = os.environ.get("RUN_ID", "").strip()
+    scan = os.environ.get("SCAN", "").strip()
+    work = Path(os.environ.get("TRIVY_REVIEW_DIR", "/tmp/gh-aw/agent"))
+    if not args.select:
+        review_run(repo, run_id, scan, work, select=False)
+        return
+    try:
+        review_run(repo, run_id, scan, work, select=True)
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        # The build calling the review must not fail for it: the review is skipped with a warning.
+        print(f"::warning::The Trivy reports could not be summarized, so they are not reviewed: {error}")
+        append("GITHUB_STEP_SUMMARY", f"The Trivy reports could not be summarized: {md(error)}\n")
+        append("GITHUB_OUTPUT", f"review=false\nrun_id={run_id}\n")
 
 
 if __name__ == "__main__":

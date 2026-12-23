@@ -40,7 +40,6 @@ WATCHED = {
     "nightly-rocm-auto-repair.lock.yml",
     "nightly-xdit-auto-repair.lock.yml",
     "release-candidates.lock.yml",
-    "trivy-review.lock.yml",
 }
 # The nightly auto-repair workflows handle these.
 REPAIRED = {nightly["workflow"] for nightly in report.NIGHTLIES}
@@ -83,12 +82,15 @@ def target_run(repo, run_id):
         raise context.NothingToRepair(
             f"Run {run['html_url']} concluded {run['conclusion']}; only a failed run is triaged."
         )
+    failed = [
+        job for job in report.jobs_for(repo, run["id"]) if job["conclusion"] in ("failure", "timed_out", "cancelled")
+    ]
+    if failed and all(report.is_trivy_review(job) for job in failed):
+        raise context.NothingToRepair(
+            f"Only the Trivy review failed in run {run['html_url']}; that is the review's failure, not the build's."
+        )
     if name == RELEASE_CANDIDATES:
-        failed = [
-            job["name"]
-            for job in report.jobs_for(repo, run["id"])
-            if job["conclusion"] in ("failure", "timed_out", "cancelled")
-        ]
+        failed = [job["name"] for job in failed]
         if failed and all(job.startswith(CANDIDATE_TEST_JOBS) for job in failed):
             raise context.NothingToRepair(
                 f"Only the release candidate's build and benchmarks failed in run {run['html_url']}; "

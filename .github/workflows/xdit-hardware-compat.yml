@@ -283,6 +283,12 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
       (inputs.xdit_run_id == '' || needs.upstream_gate.outputs.passed == 'true' || needs.approve_upstream.result == 'success') }}
+    # The reusable workflow's Trivy review needs the Copilot requests and pull request permissions.
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+      pull-requests: read
     uses: ./.github/workflows/build-core-image-reusable.yml
     with:
       git_ref: ${{ needs.prepare.outputs.amd_ref }}
@@ -301,9 +307,12 @@ jobs:
     needs: [prepare, build]
     # Explicit results: a skipped review or approval before the build must not skip this job.
     if: ${{ !cancelled() && inputs.run_benchmarks && needs.prepare.result == 'success' && needs.build.result == 'success' }}
+    # Build and Benchmark's Trivy reviews need the Copilot requests and pull request permissions.
     permissions:
       contents: write
       actions: read
+      copilot-requests: write
+      pull-requests: read
     uses: ./.github/workflows/build-and-benchmark.yml
     with:
       git_branch: ${{ needs.prepare.outputs.amd_ref }}
@@ -387,27 +396,6 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           containers: xdit-hw-tests
-
-  # GitHub starts no workflow_run for a run that GITHUB_TOKEN dispatched, as xDiT Poller dispatches
-  # these, so the Trivy review of this run's scans is requested here once they are done.
-  trivy_review:
-    name: Request Trivy review
-    needs: [build, compat]
-    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch trivy-review for this run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.ref_name }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          if ! gh workflow run trivy-review.lock.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f run_id="$RUN_ID"; then
-            echo "::warning::Could not request the Trivy review of run $RUN_ID."
-          fi
 
   # xDiT downloads this small report when the run ends. Reporting is best effort and must not
   # change the conclusion of the run.

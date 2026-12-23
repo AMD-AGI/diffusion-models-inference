@@ -154,7 +154,14 @@ def target_run(repo, nightly, run_id, default_branch, any_branch=False):
         raise NothingToRepair(
             f"{nightly['name']} run {run['html_url']} concluded {run['conclusion']}; only a failed run is repaired."
         )
-    approval = next((job for job in report.jobs_for(repo, run["id"]) if job["name"] == UPSTREAM_APPROVAL_JOB), None)
+    jobs = report.jobs_for(repo, run["id"])
+    failed = [job for job in jobs if job["conclusion"] in (*FAILED, "cancelled")]
+    if failed and all(report.is_trivy_review(job) for job in failed):
+        raise NothingToRepair(
+            f"Only the Trivy review failed in {nightly['name']} run {run['html_url']}; that is the review's "
+            "failure, not the nightly's, so nothing is repaired."
+        )
+    approval = next((job for job in jobs if job["name"] == UPSTREAM_APPROVAL_JOB), None)
     if approval and approval["conclusion"] in (*FAILED, "cancelled"):
         raise NothingToRepair(
             f"{nightly['name']} run {run['html_url']} did not build: its review of xDiT's changes did not pass and "
@@ -192,7 +199,7 @@ def failed_test_jobs(repo, name, run_id):
     failed = [
         job
         for job in report.jobs_for(repo, run["id"])
-        if f" / {TEST_JOB} / " in job["name"] and job["conclusion"] in FAILED
+        if f" / {TEST_JOB} / " in job["name"] and job["conclusion"] in FAILED and not report.is_trivy_review(job)
     ]
     if not failed:
         raise RepairRefused(f"Run {run['html_url']} has no failed repair test.")
